@@ -25,6 +25,7 @@ Other:
   linear-phase FIR prototype.
 - `pinking_filter()`: Get a -3 dB/octave filter.
 - `matched_biquad()`: Analog-matched biquad filters.
+- `get_peaking_filter_high_order()`: Design a higher-order peaking EQ filter.
 - `gaussian_kernel()`: IIR first-order approximation of a gaussian window.
 - `fractional_delay()`: IIR filter with tunable, fractional delay.
 - `arma()`: IIR filter approximation of an impulse response.
@@ -61,6 +62,7 @@ from .filterbanks import (
     reconstructing_fractional_octave_bands,
     weighting_filter,
 )
+from .peaking_higher_order import get_peaking_filter_high_order
 
 __all__ = [
     "linkwitz_riley_crossovers",
@@ -72,6 +74,7 @@ __all__ = [
     "complementary_fir_filter",
     "pinking_filter",
     "matched_biquad",
+    "get_peaking_filter_high_order",
     "gaussian_kernel",
     "arma",
     "fractional_delay",
