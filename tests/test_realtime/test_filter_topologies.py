@@ -727,6 +727,27 @@ class TestFilterTopologies:
             iir_coefficients, dsp.WarpingFactor.Custom.with_factor(0.1)
         )
 
+    def test_warped_filters_follow_package_warping_sign(self):
+        factor = -0.6
+        impulse = np.zeros(32)
+        impulse[0] = 1.0
+        fir = dsp.realtime.WarpedFIR(
+            np.array([0.0, 1.0]),
+            dsp.WarpingFactor.Custom.with_factor(factor),
+            self.fs_hz,
+        )
+        actual = np.array([fir.process_sample(value, 0) for value in impulse])
+        expected = sig.lfilter([factor, 1.0], [1.0, factor], impulse)
+        np.testing.assert_allclose(actual, expected, atol=1e-12)
+
+        iir = dsp.realtime.WarpedIIR(
+            np.array([1.0]),
+            np.array([1.0, -0.2]),
+            dsp.WarpingFactor.Custom.with_factor(factor),
+            self.fs_hz,
+        )
+        assert iir.warp == -factor
+
     def test_warped_fir_filter_zero_warp_matches_scipy_lfilter(self):
         """At `warping_factor=0`, the allpass warping stage
         (`(buffer[nn+1]-residue)*warp + buffer[nn]`) reduces exactly to
@@ -831,6 +852,9 @@ class TestFilterTopologies:
             b, dsp.WarpingFactor.Custom.with_factor(-0.6), self.fs_hz
         )
         fir.buffer = state[:, :1].copy()
+        expected_sample_data = np.array([[sample]])
+        expected_state = state[:, :1].copy()
+        _warped_fir_filtering_python(b, fir.warp, expected_sample_data, expected_state)
         np.testing.assert_allclose(
             fir.process_sample(sample, 0), expected_sample_data[0, 0]
         )

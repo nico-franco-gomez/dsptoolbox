@@ -134,7 +134,8 @@ class WarpedFIR(RealtimeFilter[float]):
         """
         self.sampling_rate_hz = sampling_rate_hz
         self.b = b
-        self.warp = warping_factor.get_factor(sampling_rate_hz)
+        # The state recurrence uses the opposite allpass-coefficient sign.
+        self.warp = -warping_factor.get_factor(sampling_rate_hz)
         self.N = len(self.b)
         self.order = len(self.b) - 1
         self.set_n_channels(1)
@@ -310,7 +311,8 @@ class WarpedIIR(WarpedFIR):
         self.a = a / a[0]
 
         # Prepare rest data
-        self.warp = warping_factor.get_factor(sampling_rate_hz)
+        # The state recurrence uses the opposite allpass-coefficient sign.
+        self.warp = -warping_factor.get_factor(sampling_rate_hz)
         self.sampling_rate_hz = sampling_rate_hz
         self.set_n_channels(1)
         self.__compute_sigmas()
