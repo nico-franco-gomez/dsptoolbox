@@ -141,47 +141,51 @@ def _find_ir_start(ir: NDArray[np.float64], threshold_dbfs: float = -20) -> int:
 
 
 def _complex_mode_identification(
-    spectra: NDArray[np.complex128], maximum_singular_value: bool = True
+    spectra: NDArray[np.complex128],
 ) -> NDArray[np.float64]:
-    """Complex transfer matrix and CMIF from:
-    http://papers.vibetech.com/Paper17-CMIF.pdf
+    """Complex mode indicator function (CMIF) from the frequency response
+    function matrix, see [1].
+
+    At every frequency, the singular value decomposition of the FRF matrix
+    H(omega) with shape (outputs, inputs) is computed. The CMIF curves are the
+    squared singular values (eigenvalues of H^H H), sorted in descending
+    order.
 
     Parameters
     ----------
     spectra : NDArray[np.complex128]
-        Matrix containing spectra of the necessary IR.
-    maximum_singular_value : bool, optional
-        When `True`, the maximum singular value at each frequency line is
-        returned instead of the first. Default: `True`.
+        Complex spectra with shape (frequency, output) for a single input or
+        (frequency, output, input) for multiple inputs.
 
     Returns
     -------
     cmif : NDArray[np.float64]
-        Complex mode identifier function.
+        CMIF with shape (frequency, min(outputs, inputs)). Column 0 is the
+        largest (primary) curve.
+
+    Notes
+    -----
+    - For a single input (or a single output), there is only one non-zero
+      singular value and the CMIF reduces to the sum of squared magnitudes
+      over all responses.
 
     References
     ----------
-    http://papers.vibetech.com/Paper17-CMIF.pdf
+    - [1]: R. J. Allemang, D. L. Brown. A complete review of the complex mode
+      indicator function (CMIF) with applications. ISMA 2006.
+      http://papers.vibetech.com/Paper17-CMIF.pdf
 
     """
-    n_rir = spectra.shape[1]
-
-    # If only one RIR is provided, then there is no need to compute the SVD
-    if n_rir == 1:
-        return np.abs(spectra.squeeze()) ** 2
-
-    H = np.zeros((n_rir, n_rir, spectra.shape[0]), dtype=np.complex128)
-    for n in range(n_rir):
-        H[0, n, :] = spectra[:, n]
-        H[n, 0, :] = spectra[:, n]
-    cmif = np.zeros(spectra.shape[0])
-    for ind in range(cmif.shape[0]):
-        s = np.linalg.svd(H[:, :, ind], compute_uv=False, hermitian=False)
-        if maximum_singular_value:
-            cmif[ind] = s.max()
-        else:
-            cmif[ind] = s[0]
-    return cmif
+    if spectra.ndim == 1:
+        spectra = spectra[:, None, None]
+    elif spectra.ndim == 2:
+        spectra = spectra[..., None]
+    assert spectra.ndim == 3, (
+        "Spectra must have shape (frequency, output) or (frequency, output, input)"
+    )
+    # Batched SVD over the frequency axis, singular values in descending order
+    s = np.linalg.svd(spectra, compute_uv=False)
+    return s**2
 
 
 try:

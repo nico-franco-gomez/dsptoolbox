@@ -134,18 +134,16 @@ class TestRoomAcousticsModule:
         )
         h, _ = dsp.transfer_functions.window_ir(h, 2**10)
 
-        dsp.room_acoustics.find_modes(h, f_range_hz=[50, 150], dist_hz=5)
+        dsp.room_acoustics.complex_mode_indicator_function(h, f_range_hz=(50, 150))
 
         h = h.get_channels(0)
-        dsp.room_acoustics.find_modes(h, f_range_hz=[50, 150], dist_hz=5)
+        dsp.room_acoustics.complex_mode_indicator_function(h, f_range_hz=(50, 150))
 
-    def test_find_modes_recovers_known_frequencies(self):
+    def test_cmif_peaks_recover_known_frequencies(self):
         """A synthetic IR built as a sum of decaying sinusoids at known
         frequencies should have its modes detected via the complex mode
-        indicator function at (near) those exact frequencies -- verified
-        empirically to be an exact match at ~1 Hz resolution (the function
-        pads to a 1-second buffer internally) for this well-separated,
-        low-noise case.
+        indicator function at (near) those exact frequencies, using a 1 Hz
+        resolution, for this well-separated, low-noise case.
 
         """
         fs = 2_000
@@ -159,7 +157,11 @@ class TestRoomAcousticsModule:
         td += rng.normal(0, 1e-4, n_samples)
 
         ir = dsp.ImpulseResponse(None, td[:, None], fs, constrain_amplitude=False)
-        modes = dsp.room_acoustics.find_modes(ir, f_range_hz=[50, 200], dist_hz=5)
+        f, cmif = dsp.room_acoustics.complex_mode_indicator_function(
+            ir, f_range_hz=(50, 200), frequency_resolution_hz=1.0
+        )
+        peaks, _ = sig.find_peaks(cmif[:, 0], distance=5)
+        modes = f[peaks]
 
         np.testing.assert_allclose(modes, freqs_true, atol=1.0)
 
@@ -339,12 +341,73 @@ class TestRoomAcousticsModule:
         assert d50[0] > 0.999
         assert c80[0] > 30.0
 
-    def test_find_modes_does_not_modify_input(self):
+    def test_cmif_single_input_is_sum_of_squared_magnitudes(self):
+        rng = np.random.default_rng(3)
+        td = rng.normal(0, 0.1, (1_000, 3))
+        ir = dsp.ImpulseResponse(None, td, 2_000, constrain_amplitude=False)
+        f, cmif = dsp.room_acoustics.complex_mode_indicator_function(ir)
+        assert cmif.shape == (len(f), 1)
+        expected = np.sum(np.abs(np.fft.rfft(td, axis=0)) ** 2, axis=1)
+        np.testing.assert_allclose(cmif[:, 0], expected, rtol=1e-10)
+
+    def test_cmif_matches_svd_of_frf_matrix(self):
+        rng = np.random.default_rng(4)
+        fs, n = 2_000, 512
+        tds = [rng.normal(0, 0.1, (n, 3)) for _ in range(2)]
+        irs = [
+            dsp.ImpulseResponse(None, td, fs, constrain_amplitude=False) for td in tds
+        ]
+        _, cmif = dsp.room_acoustics.complex_mode_indicator_function(irs)
+        assert cmif.shape == (n // 2 + 1, 2)
+        H = np.stack([np.fft.rfft(td, axis=0) for td in tds], axis=-1)
+        for k in (0, 17, 200):
+            s = np.linalg.svd(H[k], compute_uv=False)
+            np.testing.assert_allclose(cmif[k], s**2, rtol=1e-10)
+        assert np.all(cmif[:, 0] >= cmif[:, 1])
+
+    def test_cmif_separates_repeated_mode_with_multiple_inputs(self):
+        """Two modes at the same frequency with different shapes: only the
+        secondary CMIF curve reveals the second one."""
+        fs = 2_000
+        t = np.arange(fs) / fs
+        decay = np.sin(2 * np.pi * 100.0 * t) * np.exp(-t / 0.2)
+        shape_1 = np.array([1.0, 0.5, -0.3])
+        shape_2 = np.array([-0.2, 0.8, 0.6])
+        # Input j excites mode 1 with weight a_j and mode 2 with weight b_j
+        weights = [(1.0, 0.1), (0.2, 1.0)]
+        irs = []
+        for a, b in weights:
+            td = decay[:, None] * (a * shape_1 + b * shape_2)[None, :]
+            irs.append(dsp.ImpulseResponse(None, td, fs, constrain_amplitude=False))
+        f, cmif = dsp.room_acoustics.complex_mode_indicator_function(
+            irs, f_range_hz=(50.0, 150.0)
+        )
+        assert f[np.argmax(cmif[:, 0])] == pytest.approx(100.0, abs=1.0)
+        assert f[np.argmax(cmif[:, 1])] == pytest.approx(100.0, abs=1.0)
+        # Rank-1 input (single input) has no secondary curve
+        _, cmif_single = dsp.room_acoustics.complex_mode_indicator_function(irs[0])
+        assert cmif_single.shape[1] == 1
+
+    def test_cmif_does_not_truncate_long_irs(self):
+        fs = 2_000
+        ir = dsp.ImpulseResponse(
+            None, np.zeros((3 * fs, 1)) + 1e-3, fs, constrain_amplitude=False
+        )
+        f, _ = dsp.room_acoustics.complex_mode_indicator_function(
+            ir, frequency_resolution_hz=1.0
+        )
+        assert f[1] - f[0] == pytest.approx(1 / 3)
+        f, _ = dsp.room_acoustics.complex_mode_indicator_function(
+            ir, frequency_resolution_hz=0.1
+        )
+        assert f[1] - f[0] == pytest.approx(0.1)
+
+    def test_cmif_does_not_modify_input(self):
         ir = dsp.ImpulseResponse.from_time_data(
             np.random.default_rng(0).normal(0, 0.05, (48000, 1)), 48000
         )
         ir.spectrum_method = dsp.SpectrumMethod.WelchPeriodogram
-        dsp.room_acoustics.find_modes(ir)
+        dsp.room_acoustics.complex_mode_indicator_function(ir)
         assert ir.spectrum_method == dsp.SpectrumMethod.WelchPeriodogram
 
     def test_convolve_rir_uses_direct_convolution_for_similar_lengths(self):

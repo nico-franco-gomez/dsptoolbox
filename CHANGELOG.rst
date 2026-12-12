@@ -8,6 +8,24 @@ The format is based on `Keep a
 Changelog <http://keepachangelog.com/en/1.0.0/>`__ and this project
 adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 
+Unreleased
+----------
+Added
+~~~~~
+- `complex_mode_indicator_function` in ``room_acoustics``: CMIF of a multi-input,
+  multi-output FRF matrix, returning all singular-value curves
+
+Bugfix
+~~~~~~
+- The CMIF is now computed from the SVD of the FRF matrix H(omega) at every
+  frequency (outputs x inputs) instead of an auxiliary matrix built from the
+  spectra. Impulse responses are no longer truncated to 1 second
+
+Removed
+~~~~~~~
+- `find_modes` in ``room_acoustics`` (breaking). Use
+  `complex_mode_indicator_function` and pick the peaks of its primary curve
+
 `0.11.1 <https://pypi.org/project/dsptoolbox/0.11.1>`_ -
 ---------------------
 Added
