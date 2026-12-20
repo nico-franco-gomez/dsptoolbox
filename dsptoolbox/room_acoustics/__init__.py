@@ -13,15 +13,16 @@ Here are contained some functions that are related to room acoustics.
 
 Modal analysis:
 
-- `identify_modes()`: modes (and residues) of a set of impulse responses with
-  one of the estimators `CMIF`, `MatrixPencil`, `LSCF` (PolyMAX) or
+- `identify_modes()`: modes (and residues) of a set of impulse responses (or
+  complex spectra for the frequency-domain estimators) with one of the
+  estimators `CMIF`, `MatrixPencil`, `LSCF` (PolyMAX) or
   `AutoRegressive`.
 - `iter_poles()`: poles for every model order of a parametric estimator
   (stabilization diagram).
 - `modal_residues()`: residues of given poles (least-squares frequency
   domain).
-- `ModalModel`, `ModeIdentification`, `StabilityCriteria`: results and
-  settings.
+- `ModalModel`, `ModeIdentification`, `OrderPoles`, `StabilizationOrder`,
+  `StabilityCriteria`: results and settings.
 
 """
 
@@ -33,7 +34,9 @@ from .modal_analysis import (
     MatrixPencil,
     ModalModel,
     ModeIdentification,
+    OrderPoles,
     StabilityCriteria,
+    StabilizationOrder,
     identify_modes,
     iter_poles,
     modal_residues,
@@ -59,6 +62,8 @@ __all__ = [
     "StabilityCriteria",
     "ModalModel",
     "ModeIdentification",
+    "OrderPoles",
+    "StabilizationOrder",
     "convolve_rir_on_signal",
     "find_ir_start",
     "generate_synthetic_rir",

@@ -21,6 +21,13 @@ Added
   the residues of given poles, with residual terms for out-of-band modes. The
   resulting `ModalModel` gives the modal parameters, frequency responses and
   impulse responses
+- The frequency-domain modal analysis (`CMIF`, `LSCF` and `modal_residues`)
+  accepts complex `Spectrum` objects (e.g., from `compute_transfer_function`)
+  besides impulse responses
+- `iter_poles` yields `OrderPoles` with the mask of poles that were reflected
+  inside the unit circle; `ModeIdentification.stabilization` holds
+  `StabilizationOrder` entries with the same information
+- `AutoRegressive` estimator: optional frequency warping (`warping_factor`)
 - `ArmaMethod.MatrixPencil` and `ArmaMethod.LSCF` for `filterbanks.arma`. These
   filters are always stable and are created from zeros, poles and gain
   (second-order sections) instead of polynomial coefficients

@@ -48,14 +48,16 @@ def _reflect_unstable(
 
 def _poles_in_band(
     s: NDArray[np.complex128], f_min_hz: float, f_max_hz: float
-) -> NDArray[np.complex128]:
-    """Continuous poles in the upper half plane with a positive decay rate and
-    a (damped) frequency within [f_min, f_max]."""
+) -> NDArray[np.int64]:
+    """Indices of the continuous poles in the upper half plane with a positive
+    decay rate and a (damped) frequency within [f_min, f_max], sorted by
+    frequency."""
     s = np.asarray(s, dtype=np.complex128).reshape(-1)
     f = s.imag / (2 * np.pi)
-    keep = (s.imag > 0) & (s.real < 0) & (f >= f_min_hz) & (f <= f_max_hz)
-    s = s[keep]
-    return s[np.argsort(s.imag)]
+    keep = np.flatnonzero(
+        (s.imag > 0) & (s.real < 0) & (f >= f_min_hz) & (f <= f_max_hz)
+    )
+    return keep[np.argsort(s.imag[keep])]
 
 
 def _decimation_factor(

@@ -1,15 +1,17 @@
 """
 Modal analysis: identification of modes (poles) and their residues from a set
-of impulse responses arranged as a frequency response function (FRF) matrix.
+of impulse responses or spectra arranged as a frequency response function (FRF)
+matrix.
 """
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
 
-from ..classes import ImpulseResponse
+from ..classes import ImpulseResponse, Spectrum
 from ..helpers.ar_estimation import ArmaMethod, _ar_denominator
 from ..helpers.modal_estimation import (
     _band_decimate,
@@ -26,6 +28,7 @@ from ..helpers.modal_estimation import (
     _synthesize_modal,
 )
 from ..helpers.other import find_nearest_points_index_in_vector
+from ..standard.enums import FrequencySpacing
 from ._room_acoustics import _complex_mode_identification
 
 
@@ -184,6 +187,11 @@ class AutoRegressive:
     oversampling : float, optional
         The decimated Nyquist frequency is about `oversampling` times the upper
         frequency of the band. Default: 1.3.
+    warping_factor : float, optional
+        Factor of the frequency warping applied to the decimated IRs before the
+        fit, see `transforms.warp()`. A negative factor gives more resolution
+        (model order) to the lower frequencies. The poles are mapped back to
+        the linear frequency axis. 0 means no warping. Default: 0.
 
     Notes
     -----
@@ -198,6 +206,7 @@ class AutoRegressive:
     numerator_offset: int = 1
     n_iterations_steiglitz_mcbride: int = 5
     oversampling: float = 1.3
+    warping_factor: float = 0.0
 
     def __post_init__(self) -> None:
         _check_orders(self.orders)
@@ -207,6 +216,7 @@ class AutoRegressive:
         assert self.numerator_offset >= 0, "Numerator offset must not be negative"
         assert self.n_iterations_steiglitz_mcbride >= 1, "At least one iteration"
         assert self.oversampling >= 1.0, "Oversampling must be at least 1"
+        assert -1.0 < self.warping_factor < 1.0, "Warping factor must be in ]-1; 1["
 
 
 ParametricEstimator = MatrixPencil | LSCF | AutoRegressive
@@ -392,6 +402,50 @@ class ModalModel:
         return irs[0] if len(irs) == 1 else irs
 
 
+class OrderPoles(NamedTuple):
+    """Poles of one model order, yielded by `iter_poles()`.
+
+    Attributes
+    ----------
+    order : int
+        Model order.
+    poles_s : NDArray[np.complex128]
+        Continuous poles s = -sigma + j 2 pi f in the upper half plane with a
+        positive decay rate and a frequency within the band, sorted by
+        frequency.
+    reflected : NDArray[np.bool_]
+        True for the poles that were outside the unit circle (z-plane) and were
+        reflected inside.
+
+    """
+
+    order: int
+    poles_s: NDArray[np.complex128]
+    reflected: NDArray[np.bool_]
+
+
+class StabilizationOrder(NamedTuple):
+    """Poles of one model order of a stabilization diagram.
+
+    Attributes
+    ----------
+    order : int
+        Model order.
+    poles_s : NDArray[np.complex128]
+        Continuous poles in the band, sorted by frequency.
+    reflected : NDArray[np.bool_]
+        True for the poles that were reflected inside the unit circle.
+    stable : NDArray[np.bool_]
+        True for the poles that are stable with respect to the previous order.
+
+    """
+
+    order: int
+    poles_s: NDArray[np.complex128]
+    reflected: NDArray[np.bool_]
+    stable: NDArray[np.bool_]
+
+
 @dataclass(frozen=True, eq=False)
 class ModeIdentification:
     """Result of `identify_modes()`.
@@ -403,9 +457,9 @@ class ModeIdentification:
     stable_orders : NDArray[np.int64]
         Number of model orders over which each mode was stable. Zeros for the
         `CMIF` estimator.
-    stabilization : list[tuple[int, NDArray[np.complex128], NDArray[np.bool_]]]
-        Stabilization diagram: (order, poles in the band, stability mask) for
-        every model order. Empty for the `CMIF` estimator.
+    stabilization : list[StabilizationOrder]
+        Stabilization diagram with an entry for every model order. Empty for
+        the `CMIF` estimator.
     cmif : tuple[NDArray[np.float64], NDArray[np.float64]] or None
         Frequency vector and CMIF curves (squared singular values) with shape
         (frequency, min(outputs, inputs)), sorted in descending order. Only for
@@ -415,34 +469,63 @@ class ModeIdentification:
 
     model: ModalModel
     stable_orders: NDArray[np.int64]
-    stabilization: list[tuple[int, NDArray[np.complex128], NDArray[np.bool_]]]
+    stabilization: list[StabilizationOrder]
     cmif: tuple[NDArray[np.float64], NDArray[np.float64]] | None
 
 
-def _as_list(irs: ImpulseResponse | list[ImpulseResponse]) -> list[ImpulseResponse]:
-    if isinstance(irs, ImpulseResponse):
-        irs = [irs]
-    assert len(irs) > 0, "At least one impulse response must be passed"
+FrfData = ImpulseResponse | list[ImpulseResponse] | Spectrum | list[Spectrum]
+
+
+def _split_inputs(data: FrfData) -> tuple[list[ImpulseResponse], list[Spectrum]]:
+    """Impulse responses or complex spectra (one per input). Exactly one of the
+    returned lists is not empty."""
+    items: list = list(data) if isinstance(data, list) else [data]
+    assert len(items) > 0, "At least one input is needed"
+    if isinstance(items[0], Spectrum):
+        spectra: list[Spectrum] = items
+        for sp in spectra:
+            assert type(sp) is Spectrum, "Do not mix spectra and impulse responses"
+            assert sp.is_complex, "Spectra must be complex"
+            assert sp.number_of_channels == spectra[0].number_of_channels, (
+                "All spectra must have the same number of channels"
+            )
+            assert np.array_equal(
+                sp.frequency_vector_hz, spectra[0].frequency_vector_hz
+            ), "All spectra must have the same frequency vector"
+        return [], spectra
+    irs: list[ImpulseResponse] = items
     for ir in irs:
-        assert type(ir) is ImpulseResponse, "Only impulse responses are valid"
-    fs = irs[0].sampling_rate_hz
-    for ir in irs[1:]:
-        assert ir.sampling_rate_hz == fs, "Sampling rates do not match"
+        assert type(ir) is ImpulseResponse, (
+            "Only impulse responses or spectra are valid"
+        )
+        assert ir.sampling_rate_hz == irs[0].sampling_rate_hz, (
+            "Sampling rates do not match"
+        )
         assert ir.number_of_channels == irs[0].number_of_channels, (
             "All impulse responses must have the same number of channels"
         )
         assert ir.length_samples == irs[0].length_samples, (
             "All impulse responses must have the same length"
         )
-    return irs
+    return irs, []
 
 
-def _check_range(f_range_hz: tuple[float, float], sampling_rate_hz: int) -> None:
+def _check_range(
+    f_range_hz: tuple[float, float],
+    irs: list[ImpulseResponse],
+    spectra: list[Spectrum],
+) -> None:
     assert len(f_range_hz) == 2, (
         "Range of frequencies must have a minimum and a maximum value"
     )
-    assert 0 <= f_range_hz[0] < f_range_hz[1] <= sampling_rate_hz / 2, (
-        "Frequency range must be ascending and between 0 Hz and Nyquist"
+    upper = (
+        irs[0].sampling_rate_hz / 2
+        if irs
+        else float(spectra[0].frequency_vector_hz[-1])
+    )
+    assert 0 <= f_range_hz[0] < f_range_hz[1] <= upper, (
+        "Frequency range must be ascending and between 0 Hz and Nyquist (or the "
+        + "highest frequency of the spectra)"
     )
 
 
@@ -453,41 +536,90 @@ def _time_matrix(irs: list[ImpulseResponse]) -> NDArray[np.float64]:
 
 def _frf_matrix(
     irs: list[ImpulseResponse],
+    spectra: list[Spectrum],
     f_range_hz: tuple[float, float] | None,
     frequency_resolution_hz: float | None,
 ) -> tuple[NDArray[np.float64], NDArray[np.complex128]]:
-    """Frequency vector and FRF matrix with shape (frequency, output, input)."""
+    """Frequency vector and FRF matrix with shape (frequency, output, input).
+    `frequency_resolution_hz` only applies to impulse responses."""
+    if spectra:
+        f = spectra[0].frequency_vector_hz
+        h = np.stack([sp.spectral_data for sp in spectra], axis=-1)
+        if f_range_hz is not None:
+            band = (f >= f_range_hz[0]) & (f <= f_range_hz[1])
+            f, h = f[band], h[band]
+        return f, h.astype(np.complex128)
+
     fs = irs[0].sampling_rate_hz
     length = irs[0].length_samples
     n_fft = length
     if frequency_resolution_hz is not None:
         n_fft = max(length, int(np.ceil(fs / frequency_resolution_hz)))
-    spectra = np.fft.rfft(_time_matrix(irs), n=n_fft, axis=0)
+    h = np.fft.rfft(_time_matrix(irs), n=n_fft, axis=0)
     f = np.fft.rfftfreq(n_fft, 1 / fs)
     if f_range_hz is not None:
         ids = find_nearest_points_index_in_vector(f_range_hz, f)
         f = f[ids[0] : ids[1] + 1]
-        spectra = spectra[ids[0] : ids[1] + 1]
-    return f, spectra
+        h = h[ids[0] : ids[1] + 1]
+    return f, h
+
+
+def _order_poles(
+    order: int,
+    s: NDArray[np.complex128],
+    reflected: NDArray[np.bool_],
+    f_min: float,
+    f_max: float,
+) -> OrderPoles:
+    idx = _poles_in_band(s, f_min, f_max)
+    return OrderPoles(order, s[idx], reflected[idx])
+
+
+def _empty(order: int) -> OrderPoles:
+    return OrderPoles(
+        order, np.array([], dtype=np.complex128), np.array([], dtype=bool)
+    )
+
+
+def _warp(
+    signals: NDArray[np.float64], sampling_rate_hz: float, warping_factor: float
+) -> NDArray[np.float64]:
+    """Warped signals (time samples, channel), stretched to keep the decay of
+    the low frequencies."""
+    from ..standard.enums import WarpingFactor
+    from ..transforms import warp
+
+    stretch = (1 + abs(warping_factor)) / (1 - abs(warping_factor))
+    ir = ImpulseResponse(
+        None, signals, int(round(sampling_rate_hz)), constrain_amplitude=False
+    )
+    warped = warp(
+        ir,
+        WarpingFactor.Custom.with_factor(warping_factor),
+        shift_ir=False,
+        total_length=int(signals.shape[0] * stretch),
+    )
+    return warped.time_data
 
 
 def iter_poles(
-    irs: ImpulseResponse | list[ImpulseResponse],
+    data: FrfData,
     estimator: ParametricEstimator,
     f_range_hz: tuple[float, float],
-) -> Iterator[tuple[int, NDArray[np.complex128]]]:
+) -> Iterator[OrderPoles]:
     """Estimate the poles for every model order of a parametric estimator.
     This is the raw data of a stabilization diagram. Since it is a generator,
     the caller can stop (or report progress) between orders.
 
     Parameters
     ----------
-    irs : `ImpulseResponse` or list of `ImpulseResponse`
-        A single `ImpulseResponse` is interpreted as one input (e.g., a source)
-        with its channels as outputs (e.g., receivers). A list is interpreted
-        as one `ImpulseResponse` per input, all of them with the same outputs
-        (channels), sampling rate and length. The IRs should start at their
-        onset and be trimmed before the noise floor dominates.
+    data : `ImpulseResponse`, `Spectrum` or a list of them
+        A single `ImpulseResponse` (or complex `Spectrum`) is interpreted as
+        one input (e.g., a source) with its channels as outputs (e.g.,
+        receivers). A list is interpreted as one element per input, all of them
+        with the same outputs (channels) and sampling rate and length (or
+        frequency vector). The IRs should start at their onset and be trimmed
+        before the noise floor dominates. Spectra are only valid for `LSCF`.
     estimator : `MatrixPencil`, `LSCF` or `AutoRegressive`
         Estimator and its settings, including the model orders.
     f_range_hz : tuple[float, float]
@@ -496,21 +628,17 @@ def iter_poles(
 
     Yields
     ------
-    order : int
-        Model order.
-    poles_s : NDArray[np.complex128]
-        Continuous poles s = -sigma + j 2 pi f in the upper half plane with a
-        positive decay rate and a frequency within the band, sorted by
-        frequency.
+    OrderPoles
+        Model order, poles in the band and the mask of reflected poles. Orders
+        that do not fit the (decimated) length of the IRs yield no poles.
 
     """
-    ir_list = _as_list(irs)
-    fs = ir_list[0].sampling_rate_hz
-    _check_range(f_range_hz, fs)
+    irs, spectra = _split_inputs(data)
+    _check_range(f_range_hz, irs, spectra)
     f_min, f_max = f_range_hz
 
     if isinstance(estimator, LSCF):
-        f, h = _frf_matrix(ir_list, f_range_hz, estimator.frequency_resolution_hz)
+        f, h = _frf_matrix(irs, spectra, f_range_hz, estimator.frequency_resolution_hz)
         rms = np.sqrt(np.mean(np.abs(h) ** 2, axis=0))
         h = h / np.maximum(rms, 1e-300)[None, ...]
         dt = 1.0 / (2.0 * f_max)
@@ -518,18 +646,22 @@ def iter_poles(
             try:
                 z = _lscf_poles(2 * np.pi * f, h, order, dt)
             except np.linalg.LinAlgError:
-                yield order, np.array([], dtype=np.complex128)
+                yield _empty(order)
                 continue
             z = z[(np.abs(z) < 1) & (np.abs(z) > 0)]
-            yield order, _poles_in_band(np.log(z) / dt, f_min, f_max)
+            yield _order_poles(
+                order, np.log(z) / dt, np.zeros(len(z), dtype=bool), f_min, f_max
+            )
         return
 
     assert isinstance(estimator, (MatrixPencil, AutoRegressive)), (
         f"{type(estimator).__name__} is not a parametric estimator"
     )
+    assert irs, f"{type(estimator).__name__} needs impulse responses, not spectra"
+    fs = irs[0].sampling_rate_hz
     factor = _decimation_factor(fs, f_max, estimator.oversampling)
     fs_d = fs / factor
-    td = _time_matrix(ir_list)
+    td = _time_matrix(irs)
     signals = _band_decimate(td.reshape(td.shape[0], -1), factor)
 
     if isinstance(estimator, MatrixPencil):
@@ -540,20 +672,28 @@ def iter_poles(
         v = _pencil_right_vectors(signals, width, max(estimator.orders))
         for order in estimator.orders:
             if order > v.shape[1] or order >= width:
-                yield order, np.array([], dtype=np.complex128)
+                yield _empty(order)
                 continue
-            z = _reflect_unstable(_pencil_poles(v, order))[0]
-            z = z[np.abs(z) > 0]
-            yield order, _poles_in_band(np.log(z) * fs_d, f_min, f_max)
+            z, reflected = _reflect_unstable(_pencil_poles(v, order))
+            nonzero = np.abs(z) > 0
+            yield _order_poles(
+                order, np.log(z[nonzero]) * fs_d, reflected[nonzero], f_min, f_max
+            )
         return
 
-    polynomial_only = estimator.method in (ArmaMethod.YuleWalker, ArmaMethod.Burg)
-    assert signals.shape[0] > max(estimator.orders), (
+    if estimator.warping_factor != 0.0:
+        signals = _warp(signals, fs_d, estimator.warping_factor)
+    assert signals.shape[0] > estimator.orders[0], (
         "The (decimated) impulse responses are too short for these orders"
     )
+    polynomial_only = estimator.method in (ArmaMethod.YuleWalker, ArmaMethod.Burg)
+    lam = estimator.warping_factor
     for order in estimator.orders:
+        if order >= signals.shape[0]:
+            yield _empty(order)
+            continue
         order_b = 0 if polynomial_only else max(order - estimator.numerator_offset, 0)
-        found = []
+        found, flags = [], []
         for ch in range(signals.shape[1]):
             try:
                 with np.errstate(all="ignore"):
@@ -566,19 +706,26 @@ def iter_poles(
                     )
                 if not np.all(np.isfinite(a)):
                     continue
-                z = _reflect_unstable(np.roots(a))[0]
+                z, reflected = _reflect_unstable(np.roots(a))
             except (np.linalg.LinAlgError, ValueError):
                 continue
-            z = z[np.abs(z) > 0]
-            found.append(np.log(z) * fs_d)
-        s = np.concatenate(found) if found else np.array([], dtype=np.complex128)
-        yield order, _poles_in_band(s, f_min, f_max)
+            if lam != 0.0:
+                z = (z - lam) / (1 - lam * z)
+            nonzero = np.abs(z) > 0
+            found.append(np.log(z[nonzero]) * fs_d)
+            flags.append(reflected[nonzero])
+        if not found:
+            yield _empty(order)
+            continue
+        yield _order_poles(
+            order, np.concatenate(found), np.concatenate(flags), f_min, f_max
+        )
 
 
 def modal_residues(
-    irs: ImpulseResponse | list[ImpulseResponse],
+    data: FrfData,
     poles_s: NDArray[np.complex128],
-    f_range_hz: tuple[float, float],
+    f_range_hz: tuple[float, float] | None = None,
     residual_terms: bool = True,
     frequency_resolution_hz: float | None = None,
 ) -> ModalModel:
@@ -597,34 +744,58 @@ def modal_residues(
 
     Parameters
     ----------
-    irs : `ImpulseResponse` or list of `ImpulseResponse`
-        A single `ImpulseResponse` is interpreted as one input with its
-        channels as outputs. A list is interpreted as one `ImpulseResponse` per
-        input. The IRs should start at their onset: a remaining delay is only
-        partially absorbed by the complex residues.
+    data : `ImpulseResponse`, `Spectrum` or a list of them
+        A single `ImpulseResponse` (or complex `Spectrum`) is interpreted as
+        one input with its channels as outputs. A list is interpreted as one
+        element per input. The responses should be aligned at their onset: a
+        remaining delay is only partially absorbed by the complex residues.
+        Spectra allow fitting FRFs that were processed in the frequency domain
+        (e.g., transfer functions of `transfer_functions.compute_transfer_function()`
+        or spectra with a phase correction).
     poles_s : NDArray[np.complex128]
         Continuous poles s = -sigma + j 2 pi f. Poles in the lower half plane
         are mirrored. Poles with a non-finite value get NaN residues.
-    f_range_hz : tuple[float, float]
-        Band of the fit.
+    f_range_hz : tuple[float, float], optional
+        Band of the fit. `None` uses all frequencies of the spectra (required
+        for impulse responses). Default: `None`.
     residual_terms : bool, optional
         Fit the residual terms. Default: `True`.
     frequency_resolution_hz : float, optional
         The IRs are zero-padded to reach this resolution, but never truncated.
-        Default: `None`.
+        Not valid for spectra. Default: `None`.
 
     Returns
     -------
     ModalModel
 
+    Notes
+    -----
+    - The residues have the scaling of the FRFs. `ModalModel.to_ir()` assumes
+      the unscaled DFT of the IRs (as obtained from impulse responses), which
+      also holds for transfer functions.
+    - Any frequency vector is valid. The fit weights every frequency bin
+      equally, so that a logarithmic frequency vector gives more weight to the
+      lower frequencies.
+    - Frequency-domain processing that smooths the FRFs (e.g., short windows of
+      Welch's method) widens resonances and biases the residues.
+
     """
-    ir_list = _as_list(irs)
-    _check_range(f_range_hz, ir_list[0].sampling_rate_hz)
+    irs, spectra = _split_inputs(data)
+    if spectra:
+        assert frequency_resolution_hz is None, (
+            "The frequency resolution only applies to impulse responses"
+        )
+        if f_range_hz is None:
+            f_all = spectra[0].frequency_vector_hz
+            f_range_hz = (float(f_all[0]), float(f_all[-1]))
+    assert f_range_hz is not None, "A frequency range is needed for impulse responses"
+    _check_range(f_range_hz, irs, spectra)
     poles_s = np.atleast_1d(np.asarray(poles_s, dtype=np.complex128))
     poles_s = np.where(poles_s.imag < 0, np.conj(poles_s), poles_s)
-    f, h = _frf_matrix(ir_list, f_range_hz, frequency_resolution_hz)
+    f, h = _frf_matrix(irs, spectra, f_range_hz, frequency_resolution_hz)
     f_mask = f > 0
     f, h = f[f_mask], h[f_mask]
+    assert len(f) > 0, "There are no frequencies above 0 Hz in the range"
     _, n_out, n_in = h.shape
 
     usable = np.isfinite(poles_s)
@@ -643,7 +814,7 @@ def modal_residues(
 
 
 def identify_modes(
-    irs: ImpulseResponse | list[ImpulseResponse],
+    data: FrfData,
     estimator: ModeEstimator,
     f_range_hz: tuple[float, float],
     stability: StabilityCriteria | None = None,
@@ -654,13 +825,15 @@ def identify_modes(
 
     Parameters
     ----------
-    irs : `ImpulseResponse` or list of `ImpulseResponse`
-        A single `ImpulseResponse` is interpreted as one input (e.g., a source)
-        with its channels as outputs (e.g., receivers). A list is interpreted
-        as one `ImpulseResponse` per input, all of them with the same outputs
-        (channels), sampling rate and length. The IRs should start at their
-        onset and, for the time-domain estimators, be trimmed before the noise
-        floor dominates.
+    data : `ImpulseResponse`, `Spectrum` or a list of them
+        A single `ImpulseResponse` (or complex `Spectrum`) is interpreted as
+        one input (e.g., a source) with its channels as outputs (e.g.,
+        receivers). A list is interpreted as one element per input, all of them
+        with the same outputs (channels) and sampling rate and length (or
+        frequency vector). The IRs should start at their onset and, for the
+        time-domain estimators, be trimmed before the noise floor dominates.
+        Spectra are valid for the frequency-domain estimators `CMIF` (with a
+        linear frequency vector) and `LSCF`.
     estimator : `CMIF`, `MatrixPencil`, `LSCF` or `AutoRegressive`
         Estimator and its settings.
     f_range_hz : tuple[float, float]
@@ -698,11 +871,18 @@ def identify_modes(
     >>> result.model.frequency_hz, result.model.t60_s
 
     """
-    ir_list = _as_list(irs)
-    _check_range(f_range_hz, ir_list[0].sampling_rate_hz)
+    irs, spectra = _split_inputs(data)
+    _check_range(f_range_hz, irs, spectra)
 
     if isinstance(estimator, CMIF):
-        f, h = _frf_matrix(ir_list, f_range_hz, estimator.frequency_resolution_hz)
+        if spectra:
+            assert estimator.frequency_resolution_hz is None, (
+                "The frequency resolution only applies to impulse responses"
+            )
+            assert spectra[0].frequency_vector_type == FrequencySpacing.Linear, (
+                "The CMIF estimator needs a linear frequency vector"
+            )
+        f, h = _frf_matrix(irs, spectra, f_range_hz, estimator.frequency_resolution_hz)
         if estimator.antiresonances:
             h = 1 / h
         curves = _complex_mode_identification(h)
@@ -711,35 +891,33 @@ def identify_modes(
         )
         poles_s = -sigmas + 2j * np.pi * freqs
         stable_orders: NDArray[np.int64] = np.zeros(len(poles_s), dtype=np.int64)
-        stabilization: list = []
+        stabilization: list[StabilizationOrder] = []
         cmif = (f, curves)
         if estimator.antiresonances:
             fit_residues = False
     else:
         if stability is None:
             stability = StabilityCriteria()
-        diagram = list(iter_poles(ir_list, estimator, f_range_hz))
+        diagram = list(iter_poles(data, estimator, f_range_hz))
         masks, poles_s, stable_orders = _stabilize(
-            [s for _, s in diagram],
+            [entry.poles_s for entry in diagram],
             stability.frequency_tolerance,
             stability.damping_tolerance,
             stability.required_orders(len(diagram)),
         )
         stabilization = [
-            (order, s, m) for (order, s), m in zip(diagram, masks, strict=True)
+            StabilizationOrder(entry.order, entry.poles_s, entry.reflected, m)
+            for entry, m in zip(diagram, masks, strict=True)
         ]
         cmif = None
 
     if fit_residues and len(poles_s) > 0:
-        model = modal_residues(
-            ir_list,
-            poles_s,
-            f_range_hz,
-            residual_terms,
+        resolution = (
             estimator.frequency_resolution_hz
-            if isinstance(estimator, (CMIF, LSCF))
-            else None,
+            if isinstance(estimator, (CMIF, LSCF)) and not spectra
+            else None
         )
+        model = modal_residues(data, poles_s, f_range_hz, residual_terms, resolution)
     else:
         model = ModalModel(
             poles_s, None, None, None, (float(f_range_hz[0]), float(f_range_hz[1]))
