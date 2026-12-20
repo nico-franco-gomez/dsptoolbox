@@ -409,9 +409,6 @@ class TestFilterTopologies:
         rir = dsp.ImpulseResponse.from_file(RIR_PATH).pad_trim(2000)
         poles = np.array([0.6 * np.exp(1j * 0.5), 0.3 * np.exp(1j * 1.5)])
         fb = dsp.realtime.ParallelFilter(poles, 0, rir.sampling_rate_hz)
-        # `fit_to_ir` is only used here to allocate the SOS array from the
-        # poles; the fitted numerator coefficients are overwritten next.
-        fb.fit_to_ir(rir)
 
         with pytest.raises(AssertionError):
             fb.set_coefficients(np.zeros((len(poles), 2)), None)
@@ -419,8 +416,10 @@ class TestFilterTopologies:
         b_numerators = np.array([[0.12, -0.03, 0.04], [-0.08, 0.05, -0.02]])
         fb.set_coefficients(b_numerators, None)
 
-        poles_with_conjugates = np.hstack([poles, poles.conjugate()])
-        sos_reference = sig.zpk2sos([], poles_with_conjugates, 1.0)
+        # One section per pole, in the order the poles were given
+        sos_reference = np.vstack(
+            [sig.zpk2sos([], [p, np.conj(p)], 1.0) for p in poles]
+        )
         sos_reference[:, :3] = b_numerators
 
         rng = np.random.default_rng(3)

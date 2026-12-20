@@ -735,3 +735,57 @@ class TestModalAnalysis:
         )
         assert len(entries[0].poles_s) == 1
         assert len(entries[1].poles_s) == 0
+
+    def test_parallel_filter_reproduces_the_modes(self):
+        fs = 4_000
+        _, poles, residues = _modal_irs(fs=fs)
+        model = dsp.room_acoustics.ModalModel(poles, residues, None, None, self.f_range)
+        expected = model.to_ir(fs, 3000)[0].time_data[:, 1]
+        parallel = model.to_parallel_filter(fs, output=1, input=0)
+        assert len(parallel.poles) == len(poles)
+        np.testing.assert_allclose(
+            parallel.get_ir(3000).time_data[:, 0],
+            expected,
+            atol=1e-9 * np.abs(expected).max(),
+        )
+
+    def test_parallel_filter_fitted_to_an_impulse_response(self):
+        fs = 4_000
+        _, poles, residues = _modal_irs(fs=fs)
+        model = dsp.room_acoustics.ModalModel(poles, residues, None, None, self.f_range)
+        td = model.to_ir(fs, 16000)[0].time_data[:, :1].copy()
+        td[0] += 0.5 * np.abs(td).max()
+        ir = dsp.ImpulseResponse(None, td, fs, constrain_amplitude=False)
+        errors = {}
+        for n_fir in (0, 1):
+            parallel = model.to_parallel_filter(fs, impulse_response=ir, n_fir=n_fir)
+            out = parallel.get_ir(16000).time_data[:, 0]
+            errors[n_fir] = np.linalg.norm(out - td[:, 0]) / np.linalg.norm(td)
+        assert errors[1] < 1e-6
+        assert errors[0] > 100 * errors[1]
+        model_without_residues = dsp.room_acoustics.ModalModel(
+            poles, None, None, None, self.f_range
+        )
+        parallel = model_without_residues.to_parallel_filter(
+            fs, impulse_response=ir, n_fir=1
+        )
+        assert len(parallel.poles) == len(poles)
+
+    def test_vector_fitting_to_parallel_filter(self):
+        irs, _, _ = _modal_irs()
+        fs = irs[0].sampling_rate_hz
+        result = dsp.room_acoustics.identify_modes(
+            irs, dsp.room_acoustics.VectorFitting(), (30.0, 200.0)
+        )
+        parallel = result.model.to_parallel_filter(fs, output=2, input=1)
+        target = irs[1].time_data[:, 2]
+        out = parallel.get_ir(len(target)).time_data[:, 0]
+        assert np.linalg.norm(out - target) < 0.05 * np.linalg.norm(target)
+
+    def test_parallel_filter_invalid_settings(self):
+        _, poles, residues = _modal_irs()
+        model = dsp.room_acoustics.ModalModel(poles, residues, None, None, self.f_range)
+        with pytest.raises(AssertionError):
+            model.to_parallel_filter(4_000, n_fir=2)
+        with pytest.raises(AssertionError):
+            model.to_parallel_filter(300)

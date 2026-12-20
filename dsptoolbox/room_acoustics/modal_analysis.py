@@ -6,7 +6,7 @@ matrix.
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,6 +19,7 @@ from ..helpers.modal_estimation import (
     _fit_residues,
     _indicator_peaks,
     _lscf_poles,
+    _parallel_fit,
     _pencil_poles,
     _pencil_right_vectors,
     _pencil_width,
@@ -32,6 +33,9 @@ from ..helpers.modal_estimation import (
     _vf_relocate,
 )
 from ..helpers.other import find_nearest_points_index_in_vector
+
+if TYPE_CHECKING:
+    from ..realtime import ParallelFilter
 from ..standard.enums import FrequencySpacing
 from ._room_acoustics import _complex_mode_identification
 
@@ -470,6 +474,83 @@ class ModalModel:
             for i in range(td.shape[2])
         ]
         return irs[0] if len(irs) == 1 else irs
+
+    def to_parallel_filter(
+        self,
+        sampling_rate_hz: int,
+        output: int = 0,
+        input: int = 0,
+        impulse_response: ImpulseResponse | None = None,
+        n_fir: int = 0,
+    ) -> "ParallelFilter":
+        """Parallel filter (one second-order section per mode) of one
+        response of the model.
+
+        The poles are mapped with z = exp(s / fs). Without an impulse
+        response, the numerators follow from the residues by impulse
+        invariance, so that the filter's IR equals `to_ir()` (the residual
+        terms are not included). With an impulse response, the numerators
+        and an FIR part are fitted to it by least squares with the poles
+        fixed (vector fitting with fixed poles in the z-domain), which also
+        represents what the modes do not, e.g., the direct sound.
+
+        Parameters
+        ----------
+        sampling_rate_hz : int
+            Sampling rate of the filter. All modes must lie below the Nyquist
+            frequency.
+        output : int, optional
+            Output (channel) of the residues. Default: 0.
+        input : int, optional
+            Input of the residues. Default: 0.
+        impulse_response : `ImpulseResponse`, optional
+            Single-channel IR to fit the numerators to. `None` uses the
+            residues of the model. Default: `None`.
+        n_fir : int, optional
+            Number of FIR coefficients (only with an impulse response).
+            Default: 0.
+
+        Returns
+        -------
+        `ParallelFilter`
+            Real-time parallel filter with the sections in the order of
+            `poles_s` (modes without a decay rate are left out).
+
+        """
+        from ..realtime import ParallelFilter
+
+        usable = (
+            self._usable() if self.residues is not None else np.isfinite(self.poles_s)
+        )
+        poles_s = self.poles_s[usable]
+        assert len(poles_s) > 0, "The model has no usable poles"
+        assert np.all(poles_s.imag / (2 * np.pi) < sampling_rate_hz / 2), (
+            "All modes must lie below the Nyquist frequency"
+        )
+        assert n_fir >= 0, "Number of FIR coefficients must not be negative"
+        poles_z = np.exp(poles_s / sampling_rate_hz)
+        fir = None
+        if impulse_response is None:
+            assert self.residues is not None, "The model has no residues"
+            assert n_fir == 0, "An FIR part needs an impulse response to fit"
+            residues_z = self.residues[usable, output, input] / sampling_rate_hz
+        else:
+            assert impulse_response.number_of_channels == 1, (
+                "The impulse response must have a single channel"
+            )
+            assert impulse_response.sampling_rate_hz == sampling_rate_hz, (
+                "Sampling rates do not match"
+            )
+            residues_z, _, direct = _parallel_fit(
+                impulse_response.time_data[:, 0], poles_z, np.array([]), n_fir
+            )
+            fir = direct if n_fir > 0 else None
+        numerators = np.zeros((len(poles_z), 3))
+        numerators[:, 0] = 2 * residues_z.real
+        numerators[:, 1] = -2 * np.real(residues_z * np.conj(poles_z))
+        return ParallelFilter(poles_z, n_fir, sampling_rate_hz).set_coefficients(
+            numerators, fir
+        )
 
 
 class OrderPoles(NamedTuple):

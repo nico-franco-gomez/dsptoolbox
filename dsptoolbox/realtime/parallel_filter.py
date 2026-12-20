@@ -86,7 +86,22 @@ class ParallelFilter(RealtimeFilter[float]):
         self.n_fir = n_fir
         self.sampling_rate_hz = sampling_rate_hz
         self.n_channels = 1
+        self.__sos = self.__denominator_sections()
         self.set_parameters()
+
+    def __denominator_sections(self) -> NDArray[np.float64]:
+        """One section per complex pole (in the given order), followed by the
+        real poles in pairs. The numerators are zero."""
+        complex_poles = self.poles[self.poles.imag != 0]
+        sections = [
+            [0.0, 0.0, 0.0, 1.0, -2 * p.real, abs(p) ** 2] for p in complex_poles
+        ]
+        real_poles = self.poles[self.poles.imag == 0].real
+        if len(real_poles) > 0:
+            real_sos = sig.zpk2sos([], real_poles, 1.0)
+            real_sos[:, :3] = 0.0
+            sections.extend(real_sos.tolist())
+        return np.asarray(sections, dtype=np.float64).reshape(-1, 6)
 
     def set_parameters(
         self,
@@ -129,8 +144,10 @@ class ParallelFilter(RealtimeFilter[float]):
         ----------
         iir_coefficients : NDArray[np.float64]
             Numerator coefficients for each SOS. It must have shape
-            (n_sos, 3). Set the third coefficient to zero when a
-            first-order numerator is needed.
+            (n_sos, 3). The sections follow the complex poles in the order
+            given at instantiation, followed by the real poles in pairs. Set
+            the third coefficient to zero when a first-order numerator is
+            needed.
         fir : NDArray[np.float64]
             FIR coefficients.
 
@@ -175,10 +192,7 @@ class ParallelFilter(RealtimeFilter[float]):
         spectrum_channels = spectrum_channels[1:]
         fs_hz = ir.sampling_rate_hz
 
-        # Get SOS
-        comp_inds = self.poles.imag != 0
-        poles = np.hstack([self.poles, self.poles[comp_inds].conjugate()])
-        self.__sos = sig.zpk2sos([], poles, 1.0)
+        self.__sos = self.__denominator_sections()
         n_sos = self.__sos.shape[0]
 
         # ========== Create model matrix

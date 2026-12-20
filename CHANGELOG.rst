@@ -21,6 +21,9 @@ Added
   fitting with common poles for all FRFs. It works on impulse responses or
   spectra, stays well conditioned for closely-spaced modes and drops weak
   poles by their peak magnitude
+- `ModalModel.to_parallel_filter` gives a `realtime.ParallelFilter` with one
+  section per mode: by impulse invariance from the residues, or with the
+  numerators and an FIR part fitted to an impulse response for the fixed poles
 - `modal_residues` in ``room_acoustics``: least-squares frequency-domain fit of
   the residues of given poles, with residual terms for out-of-band modes. The
   resulting `ModalModel` gives the modal parameters, frequency responses and
@@ -44,6 +47,10 @@ Added
 
 Bugfix
 ~~~~~~
+- `realtime.ParallelFilter` creates its sections at instantiation: one per
+  complex pole in the given order, followed by the real poles in pairs.
+  `set_coefficients` follows this order (before, the order of `zpk2sos`) and
+  no longer needs a previous call to `fit_to_ir`
 - The CMIF is now computed from the SVD of the FRF matrix H(omega) at every
   frequency (outputs x inputs) instead of an auxiliary matrix built from the
   spectra. Impulse responses are no longer truncated to 1 second
