@@ -888,7 +888,7 @@ class ParametrizedIrLatencyRemoval:
             Delay in samples with length `number_of_channels`.
 
         """
-        delays = np.asarray(self.delay_samples, dtype=np.float64)
+        delays: NDArray[np.float64] = np.asarray(self.delay_samples, dtype=np.float64)
         if len(delays) == 1:
             return np.repeat(delays, number_of_channels)
         if len(delays) != number_of_channels:

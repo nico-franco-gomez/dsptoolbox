@@ -605,6 +605,6 @@ def _get_frequency_vector_with_frequency_resolution(
     if length_f_vec % 2 == 0:
         length_f_vec += 1  # Ensure odd length
     f_vec = np.linspace(0.0, nyquist_hz, length_f_vec, endpoint=True)
-    delta_f_hz = f_vec[1]
+    delta_f_hz = float(f_vec[1])
     length_time_data_samples = (length_f_vec - 1) * 2
     return f_vec, delta_f_hz, length_time_data_samples

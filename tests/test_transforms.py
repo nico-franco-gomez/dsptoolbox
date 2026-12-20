@@ -4,7 +4,7 @@ from os.path import join
 import numpy as np
 import pytest
 from matplotlib.pyplot import close
-from scipy.signal import hilbert
+from scipy.signal import freqz_zpk, hilbert
 
 import dsptoolbox as dsp
 
@@ -556,6 +556,32 @@ class TestTransformsModule:
             zw, pw, _ = warped.get_coefficients(dsp.FilterCoefficientsType.Zpk)
             assert np.any(np.isclose(zw, 1.0)) and np.any(np.isclose(zw, -1.0))
             assert np.any(np.isclose(pw, 1.0)) and np.any(np.isclose(pw, -1.0))
+
+    @pytest.mark.parametrize("warping_factor", [-0.6, 0.3])
+    def test_warp_filter_maps_the_magnitude_response(self, warping_factor):
+        """|H_warped(e^jw)| = |H(e^jw')| with the allpass frequency map
+        e^jw' = (e^jw - lambda) / (1 - lambda e^jw), including the gain."""
+        fs = 24_000
+        filt = dsp.Filter.iir_filter(
+            4,
+            [300.0, 2_000.0],
+            type_of_pass=dsp.FilterPassType.Bandpass,
+            filter_design_method=dsp.IirDesignMethod.Butterworth,
+            sampling_rate_hz=fs,
+        )
+        warped = dsp.transforms.warp_filter(
+            filt, dsp.WarpingFactor.Custom.with_factor(warping_factor)
+        )
+        w = np.linspace(0.01, np.pi - 0.01, 500)
+        z = np.exp(1j * w)
+        w_mapped = np.angle((z - warping_factor) / (1 - warping_factor * z))
+        zo, po, ko = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        zw, pw, kw = warped.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        h_original = freqz_zpk(zo, po, ko, worN=w_mapped)[1]
+        h_warped = freqz_zpk(zw, pw, kw, worN=w)[1]
+        np.testing.assert_allclose(
+            np.abs(h_warped), np.abs(h_original), rtol=1e-6, atol=1e-9
+        )
 
     def test_warp_filter_invalid_parameters_raise(self):
         with pytest.raises(ValueError):

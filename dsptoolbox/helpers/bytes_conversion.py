@@ -23,7 +23,7 @@ def _array_to_bytes_24bits(vector: NDArray[np.int32 | np.uint32]) -> bytes:
         np.uint32,
         np.int32,
     ), "Vector data type is not supported"
-    b = np.frombuffer(vector.tobytes(), dtype=np.uint8)
+    b: NDArray[np.uint8] = np.frombuffer(vector.tobytes(), dtype=np.uint8)
     if sys.byteorder == "little":
         indices = np.setdiff1d(np.arange(len(b)), np.arange(3, len(b), 4))
     else:

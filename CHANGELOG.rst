@@ -47,6 +47,8 @@ Added
 
 Bugfix
 ~~~~~~
+- `transforms.warp_filter` failed with a `TypeError` for every warping factor:
+  the gain correction used the `WarpingFactor` instead of its numeric value
 - `realtime.ParallelFilter` creates its sections at instantiation: one per
   complex pole in the given order, followed by the real poles in pairs.
   `set_coefficients` follows this order (before, the order of `zpk2sos`) and
