@@ -476,6 +476,7 @@ class TestModalAnalysis:
         [
             dsp.room_acoustics.MatrixPencil(),
             dsp.room_acoustics.LSCF(),
+            dsp.room_acoustics.VectorFitting(),
             dsp.room_acoustics.AutoRegressive(orders=tuple(range(8, 61, 4))),
         ],
     )
@@ -581,6 +582,12 @@ class TestModalAnalysis:
             dsp.room_acoustics.AutoRegressive(
                 method=dsp.filterbanks.ArmaMethod.MatrixPencil
             )
+        with pytest.raises(AssertionError):
+            dsp.room_acoustics.VectorFitting(orders=(1, 4))
+        with pytest.raises(AssertionError):
+            dsp.room_acoustics.VectorFitting(n_iterations=0)
+        with pytest.raises(AssertionError):
+            dsp.room_acoustics.VectorFitting(amplitude_range_db=0.0)
         irs, _, _ = _modal_irs()
         with pytest.raises(AssertionError):
             dsp.room_acoustics.identify_modes(
@@ -675,3 +682,56 @@ class TestModalAnalysis:
             j = np.argmin(np.abs(found.imag - p.imag))
             assert abs(found[j].imag - p.imag) / (2 * np.pi) < 0.2
             assert abs(found[j].real - p.real) < 0.1 * abs(p.real)
+
+    def test_vector_fitting_resolves_close_modes_from_spectra(self):
+        """Exact rational FRFs: two pairs of close modes and strong modes
+        outside of the band."""
+        f = np.linspace(25.0, 120.0, 951)
+        s = 2j * np.pi * f[:, None]
+        rng = np.random.default_rng(1)
+        f0 = np.array([30.8, 52.1, 88.75, 89.6, 104.28, 105.64, 112.3])
+        poles = -4.5 + 2j * np.pi * f0
+        residues = rng.normal(size=(len(f0), 3)) + 1j * rng.normal(size=(len(f0), 3))
+        h = sum(
+            r / (s - p) + r.conj() / (s - p.conjugate())
+            for p, r in zip(poles, residues, strict=True)
+        )
+        for p in (-6 + 2j * np.pi * 15, -6 + 2j * np.pi * 160):
+            h = h + 3 / (s - p) + 3 / (s - np.conj(p))
+        estimator = dsp.room_acoustics.VectorFitting(orders=tuple(range(14, 31, 2)))
+        result = dsp.room_acoustics.identify_modes(
+            dsp.Spectrum(f, h),
+            estimator,
+            (25.0, 120.0),
+            dsp.room_acoustics.StabilityCriteria(frequency_tolerance=0.002),
+        )
+        found = result.model.poles_s
+        assert len(found) == len(poles)
+        np.testing.assert_allclose(found, poles, rtol=1e-6)
+        error = result.model.residues[..., 0] - residues
+        assert np.linalg.norm(error) < 0.03 * np.linalg.norm(residues)
+
+    def test_vector_fitting_drops_weak_poles(self):
+        irs, poles, _ = _modal_irs()
+        counts = {}
+        for amplitude_range_db in (None, 30.0):
+            estimator = dsp.room_acoustics.VectorFitting(
+                orders=(30, 40), amplitude_range_db=amplitude_range_db
+            )
+            counts[amplitude_range_db] = [
+                len(entry.poles_s)
+                for entry in dsp.room_acoustics.iter_poles(irs, estimator, self.f_range)
+            ]
+        assert all(n >= len(poles) for n in counts[30.0])
+        assert all(a <= b for a, b in zip(counts[30.0], counts[None], strict=True))
+        assert counts[30.0] != counts[None]
+
+    def test_vector_fitting_orders_that_do_not_fit_are_empty(self):
+        f = np.linspace(40.0, 50.0, 6)
+        h = 1 / (2j * np.pi * f - (-5 + 2j * np.pi * 45))
+        estimator = dsp.room_acoustics.VectorFitting(orders=(2, 6))
+        entries = list(
+            dsp.room_acoustics.iter_poles(dsp.Spectrum(f, h), estimator, (40.0, 50.0))
+        )
+        assert len(entries[0].poles_s) == 1
+        assert len(entries[1].poles_s) == 0

@@ -15,6 +15,15 @@ References
   Shock and Vibration, vol. 11, 2004.
 - [3]: R. J. Allemang, D. L. Brown. A complete review of the complex mode
   indicator function (CMIF) with applications. ISMA 2006.
+- [4]: B. Gustavsen, A. Semlyen. Rational approximation of frequency domain
+  responses by vector fitting. IEEE Transactions on Power Delivery, vol. 14,
+  no. 3, 1999.
+- [5]: B. Gustavsen. Improving the pole relocating properties of vector
+  fitting. IEEE Transactions on Power Delivery, vol. 21, no. 3, 2006.
+- [6]: D. Deschrijver, M. Mrozowski, T. Dhaene, D. De Zutter. Macromodeling
+  of multiport systems using a fast implementation of the vector fitting
+  method. IEEE Microwave and Wireless Components Letters, vol. 18, no. 6,
+  2008.
 
 """
 
@@ -195,6 +204,128 @@ def _lscf_poles(
     for r in range(order):
         companion[k - m :, r * m : (r + 1) * m] = -alpha[r * m : (r + 1) * m].T
     return np.linalg.eigvals(companion)
+
+
+def _vf_basis(
+    s: NDArray[np.complex128], poles: NDArray[np.complex128]
+) -> NDArray[np.complex128]:
+    """Partial fractions of conjugate pole pairs with real coefficients:
+    1/(s-p) + 1/(s-p*) and j/(s-p) - j/(s-p*) for every pole p in the upper
+    half plane. Shape (frequency, 2 poles)."""
+    direct = 1 / (s[:, None] - poles[None, :])
+    conjugate = 1 / (s[:, None] - poles.conj()[None, :])
+    basis: NDArray[np.complex128] = np.empty(
+        (len(s), 2 * len(poles)), dtype=np.complex128
+    )
+    basis[:, 0::2] = direct + conjugate
+    basis[:, 1::2] = 1j * (direct - conjugate)
+    return basis
+
+
+def _stack_real(x: NDArray[np.complex128]) -> NDArray[np.float64]:
+    """Real and imaginary parts stacked along the first axis."""
+    return np.concatenate([x.real, x.imag])
+
+
+def _vf_initial_poles(
+    n_pairs: int, omega_min: float, omega_max: float
+) -> NDArray[np.complex128]:
+    """Lightly damped poles spread over the band (rad/s)."""
+    beta = np.linspace(omega_min, omega_max, n_pairs)
+    return -beta / 100 + 1j * beta
+
+
+def _vf_add_pairs(
+    poles: NDArray[np.complex128], n_pairs: int, omega_min: float, omega_max: float
+) -> NDArray[np.complex128]:
+    """Extend the poles to n_pairs by placing new lightly damped poles in the
+    largest frequency gaps."""
+    poles = poles.copy()
+    while len(poles) < n_pairs:
+        edges = np.sort(np.concatenate([[omega_min, omega_max], poles.imag]))
+        gap = int(np.argmax(np.diff(edges)))
+        beta = 0.5 * (edges[gap] + edges[gap + 1])
+        poles = np.append(poles, -beta / 100 + 1j * beta)
+    return poles
+
+
+def _vf_relocate(
+    s: NDArray[np.complex128],
+    h: NDArray[np.complex128],
+    poles: NDArray[np.complex128],
+    n_iterations: int,
+) -> NDArray[np.complex128]:
+    """Relaxed vector fitting [4], [5] with common poles for all responses,
+    using the fast QR-based solution [6].
+
+    Parameters
+    ----------
+    s : NDArray[np.complex128]
+        j omega with shape (frequency,).
+    h : NDArray[np.complex128]
+        Responses with shape (frequency, response).
+    poles : NDArray[np.complex128]
+        Starting poles (upper half plane, rad/s).
+    n_iterations : int
+        Number of pole relocations.
+
+    Returns
+    -------
+    NDArray[np.complex128]
+        Relocated stable poles in the upper half plane. Real zeros of the
+        weighting function are replaced by new starting poles.
+
+    """
+    n_pairs = len(poles)
+    n_f, n_responses = h.shape
+    omega_min, omega_max = float(s[0].imag), float(s[-1].imag)
+    scale = np.sqrt(np.sum(np.abs(h) ** 2)) / n_f
+    for _ in range(n_iterations):
+        basis = _vf_basis(s, poles)
+        numerator = np.column_stack([basis, np.ones(n_f), s])
+        weighting = np.column_stack([basis, np.ones(n_f)])
+        n_num = numerator.shape[1]
+        rows = []
+        for k in range(n_responses):
+            r = np.linalg.qr(
+                _stack_real(np.column_stack([numerator, -h[:, k, None] * weighting])),
+                mode="r",
+            )
+            rows.append(r[n_num:, n_num:])
+        relaxation = np.sum(weighting, axis=0).real * scale * n_responses
+        lhs = np.vstack([*rows, relaxation[None, :]])
+        rhs = np.zeros(lhs.shape[0])
+        rhs[-1] = n_f * scale * n_responses
+        x = np.linalg.lstsq(lhs, rhs, rcond=None)[0]
+        c, d = x[:-1], x[-1]
+        if abs(d) < 1e-8:
+            d = 1e-8 if d >= 0 else -1e-8
+        system = np.zeros((2 * n_pairs, 2 * n_pairs))
+        b = np.zeros(2 * n_pairs)
+        for k, p in enumerate(poles):
+            system[2 * k : 2 * k + 2, 2 * k : 2 * k + 2] = [
+                [p.real, p.imag],
+                [-p.imag, p.real],
+            ]
+            b[2 * k] = 2.0
+        zeros = np.linalg.eigvals(system - np.outer(b, c) / d)
+        zeros = zeros[zeros.imag > 0]
+        poles = -np.abs(zeros.real) + 1j * zeros.imag
+        poles = _vf_add_pairs(poles, n_pairs, omega_min, omega_max)
+    return poles
+
+
+def _vf_peak_amplitudes(
+    s: NDArray[np.complex128],
+    h: NDArray[np.complex128],
+    poles: NDArray[np.complex128],
+) -> NDArray[np.float64]:
+    """Largest peak magnitude |residue| / decay rate of every pole over all
+    responses (frequency, response), from a linear fit with fixed poles."""
+    basis = np.column_stack([_vf_basis(s, poles), np.ones(len(s)), s])
+    x = np.linalg.lstsq(_stack_real(basis), _stack_real(h), rcond=None)[0]
+    residues = x[0 : 2 * len(poles) : 2] + 1j * x[1 : 2 * len(poles) : 2]
+    return np.max(np.abs(residues), axis=1) / np.maximum(-poles.real, 1e-12)
 
 
 def _split_poles(

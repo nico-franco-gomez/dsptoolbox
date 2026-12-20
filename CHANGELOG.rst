@@ -17,13 +17,17 @@ Added
   `MatrixPencil`, `LSCF` (PolyMAX for several inputs) or `AutoRegressive`. The
   parametric estimators use a stabilization over model orders
   (`StabilityCriteria`); `iter_poles` yields the poles of every order
+- `VectorFitting` estimator for the modal analysis: relaxed (fast) vector
+  fitting with common poles for all FRFs. It works on impulse responses or
+  spectra, stays well conditioned for closely-spaced modes and drops weak
+  poles by their peak magnitude
 - `modal_residues` in ``room_acoustics``: least-squares frequency-domain fit of
   the residues of given poles, with residual terms for out-of-band modes. The
   resulting `ModalModel` gives the modal parameters, frequency responses and
   impulse responses
-- The frequency-domain modal analysis (`CMIF`, `LSCF` and `modal_residues`)
-  accepts complex `Spectrum` objects (e.g., from `compute_transfer_function`)
-  besides impulse responses
+- The frequency-domain modal analysis (`CMIF`, `LSCF`, `VectorFitting` and
+  `modal_residues`) accepts complex `Spectrum` objects (e.g., from
+  `compute_transfer_function`) besides impulse responses
 - `iter_poles` yields `OrderPoles` with the mask of poles that were reflected
   inside the unit circle; `ModeIdentification.stabilization` holds
   `StabilizationOrder` entries with the same information

@@ -26,6 +26,10 @@ from ..helpers.modal_estimation import (
     _reflect_unstable,
     _stabilize,
     _synthesize_modal,
+    _vf_add_pairs,
+    _vf_initial_poles,
+    _vf_peak_amplitudes,
+    _vf_relocate,
 )
 from ..helpers.other import find_nearest_points_index_in_vector
 from ..standard.enums import FrequencySpacing
@@ -164,6 +168,72 @@ class LSCF:
 
 
 @dataclass(frozen=True)
+class VectorFitting:
+    """Vector fitting estimator [1], [2], [3]. All FRFs share one set of poles,
+    so several inputs (sources) are used jointly, as with PolyMAX.
+
+    The FRFs in the band are fitted with a sum of partial fractions (one per
+    pole pair) instead of polynomials, which keeps the problem well
+    conditioned for closely-spaced modes. The poles are relocated
+    iteratively; each order starts from the poles of the previous one, with
+    new poles in the largest frequency gaps. Every response is normalized to
+    equal RMS.
+
+    Attributes
+    ----------
+    orders : tuple[int, ...], optional
+        Numbers of poles (two per pair, odd numbers are rounded down) in
+        ascending order. Default: 10, 12, ..., 120.
+    n_iterations : int, optional
+        Pole relocations per order. The first order uses three times as many.
+        Default: 3.
+    frequency_resolution_hz : float, optional
+        The IRs are zero-padded to reach this resolution, but never truncated.
+        `None` uses the natural resolution, which is faster and, since zero
+        padding adds no information, usually as accurate. Default: `None`.
+    amplitude_range_db : float, optional
+        Poles whose peak magnitude (largest |residue| / decay rate over all
+        responses) is more than this below the strongest pole in the band are
+        dropped. They usually fit noise. `None` keeps all poles. Default: 30.
+
+    Notes
+    -----
+    - Since it is a frequency-domain fit, IRs that are truncated before they
+      decay bias the decay rates (leakage). Matrix pencil or autoregressive
+      estimators are preferable for short IRs if the decay rates matter.
+
+    References
+    ----------
+    - [1]: B. Gustavsen, A. Semlyen. Rational approximation of frequency
+      domain responses by vector fitting. IEEE Transactions on Power
+      Delivery, vol. 14, no. 3, 1999.
+    - [2]: B. Gustavsen. Improving the pole relocating properties of vector
+      fitting. IEEE Transactions on Power Delivery, vol. 21, no. 3, 2006.
+    - [3]: D. Deschrijver, M. Mrozowski, T. Dhaene, D. De Zutter.
+      Macromodeling of multiport systems using a fast implementation of the
+      vector fitting method. IEEE Microwave and Wireless Components Letters,
+      vol. 18, no. 6, 2008.
+
+    """
+
+    orders: tuple[int, ...] = tuple(range(10, 121, 2))
+    n_iterations: int = 3
+    frequency_resolution_hz: float | None = None
+    amplitude_range_db: float | None = 30.0
+
+    def __post_init__(self) -> None:
+        _check_orders(self.orders)
+        assert self.orders[0] >= 2, "Vector fitting needs at least two poles"
+        assert self.n_iterations >= 1, "At least one iteration is needed"
+        if self.frequency_resolution_hz is not None:
+            assert self.frequency_resolution_hz > 0, (
+                "Frequency resolution must be positive"
+            )
+        if self.amplitude_range_db is not None:
+            assert self.amplitude_range_db > 0, "Amplitude range must be positive"
+
+
+@dataclass(frozen=True)
 class AutoRegressive:
     """Denominator of an AR(MA) model of each IR, see `filterbanks.arma()`.
 
@@ -219,8 +289,8 @@ class AutoRegressive:
         assert -1.0 < self.warping_factor < 1.0, "Warping factor must be in ]-1; 1["
 
 
-ParametricEstimator = MatrixPencil | LSCF | AutoRegressive
-ModeEstimator = CMIF | MatrixPencil | LSCF | AutoRegressive
+ParametricEstimator = MatrixPencil | LSCF | VectorFitting | AutoRegressive
+ModeEstimator = CMIF | MatrixPencil | LSCF | VectorFitting | AutoRegressive
 
 
 @dataclass(frozen=True)
@@ -602,6 +672,51 @@ def _warp(
     return warped.time_data
 
 
+def _vector_fitting_orders(
+    irs: list[ImpulseResponse],
+    spectra: list[Spectrum],
+    estimator: VectorFitting,
+    f_min: float,
+    f_max: float,
+) -> Iterator[OrderPoles]:
+    """Poles of every order of the vector fitting estimator."""
+    f, h = _frf_matrix(irs, spectra, (f_min, f_max), estimator.frequency_resolution_hz)
+    positive = f > 0
+    f = f[positive]
+    h = h[positive].reshape(len(f), -1)
+    rms = np.sqrt(np.mean(np.abs(h) ** 2, axis=0))
+    h = h / np.maximum(rms, 1e-300)[None, :]
+    s = 2j * np.pi * f
+    omega_min, omega_max = 2 * np.pi * f[0], 2 * np.pi * f[-1]
+    poles: NDArray[np.complex128] | None = None
+    for order in estimator.orders:
+        n_pairs = order // 2
+        if 2 * len(f) < 4 * n_pairs + 3:
+            poles = None
+            yield _empty(order)
+            continue
+        if poles is None or len(poles) > n_pairs:
+            start = _vf_initial_poles(n_pairs, omega_min, omega_max)
+            n_iterations = 3 * estimator.n_iterations
+        else:
+            start = _vf_add_pairs(poles, n_pairs, omega_min, omega_max)
+            n_iterations = estimator.n_iterations
+        try:
+            poles = _vf_relocate(s, h, start, n_iterations)
+        except np.linalg.LinAlgError:
+            poles = None
+            yield _empty(order)
+            continue
+        kept = poles
+        if estimator.amplitude_range_db is not None:
+            in_band = _poles_in_band(poles, f_min, f_max)
+            if len(in_band) > 0:
+                peak = _vf_peak_amplitudes(s, h, poles)
+                limit = peak[in_band].max() * 10 ** (-estimator.amplitude_range_db / 20)
+                kept = poles[peak >= limit]
+        yield _order_poles(order, kept, np.zeros(len(kept), dtype=bool), f_min, f_max)
+
+
 def iter_poles(
     data: FrfData,
     estimator: ParametricEstimator,
@@ -619,12 +734,14 @@ def iter_poles(
         receivers). A list is interpreted as one element per input, all of them
         with the same outputs (channels) and sampling rate and length (or
         frequency vector). The IRs should start at their onset and be trimmed
-        before the noise floor dominates. Spectra are only valid for `LSCF`.
-    estimator : `MatrixPencil`, `LSCF` or `AutoRegressive`
+        before the noise floor dominates. Spectra are only valid for `LSCF`
+        and `VectorFitting`.
+    estimator : `MatrixPencil`, `LSCF`, `VectorFitting` or `AutoRegressive`
         Estimator and its settings, including the model orders.
     f_range_hz : tuple[float, float]
         Band of interest. It defines the decimation (time-domain estimators)
-        or the fitted frequencies (`LSCF`). Only poles within it are returned.
+        or the fitted frequencies (`LSCF`, `VectorFitting`). Only poles
+        within it are returned.
 
     Yields
     ------
@@ -652,6 +769,10 @@ def iter_poles(
             yield _order_poles(
                 order, np.log(z) / dt, np.zeros(len(z), dtype=bool), f_min, f_max
             )
+        return
+
+    if isinstance(estimator, VectorFitting):
+        yield from _vector_fitting_orders(irs, spectra, estimator, f_min, f_max)
         return
 
     assert isinstance(estimator, (MatrixPencil, AutoRegressive)), (
@@ -833,8 +954,9 @@ def identify_modes(
         frequency vector). The IRs should start at their onset and, for the
         time-domain estimators, be trimmed before the noise floor dominates.
         Spectra are valid for the frequency-domain estimators `CMIF` (with a
-        linear frequency vector) and `LSCF`.
-    estimator : `CMIF`, `MatrixPencil`, `LSCF` or `AutoRegressive`
+        linear frequency vector), `LSCF` and `VectorFitting`.
+    estimator : `CMIF`, `MatrixPencil`, `LSCF`, `VectorFitting` or
+        `AutoRegressive`
         Estimator and its settings.
     f_range_hz : tuple[float, float]
         Band of interest.
@@ -914,7 +1036,7 @@ def identify_modes(
     if fit_residues and len(poles_s) > 0:
         resolution = (
             estimator.frequency_resolution_hz
-            if isinstance(estimator, (CMIF, LSCF)) and not spectra
+            if isinstance(estimator, (CMIF, LSCF, VectorFitting)) and not spectra
             else None
         )
         model = modal_residues(data, poles_s, f_range_hz, residual_terms, resolution)

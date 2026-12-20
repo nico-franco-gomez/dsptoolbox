@@ -15,7 +15,7 @@ Modal analysis:
 
 - `identify_modes()`: modes (and residues) of a set of impulse responses (or
   complex spectra for the frequency-domain estimators) with one of the
-  estimators `CMIF`, `MatrixPencil`, `LSCF` (PolyMAX) or
+  estimators `CMIF`, `MatrixPencil`, `LSCF` (PolyMAX), `VectorFitting` or
   `AutoRegressive`.
 - `iter_poles()`: poles for every model order of a parametric estimator
   (stabilization diagram).
@@ -37,6 +37,7 @@ from .modal_analysis import (
     OrderPoles,
     StabilityCriteria,
     StabilizationOrder,
+    VectorFitting,
     identify_modes,
     iter_poles,
     modal_residues,
@@ -58,6 +59,7 @@ __all__ = [
     "CMIF",
     "MatrixPencil",
     "LSCF",
+    "VectorFitting",
     "AutoRegressive",
     "StabilityCriteria",
     "ModalModel",
