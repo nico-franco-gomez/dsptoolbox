@@ -41,7 +41,6 @@ from ..standard._standard_backend import (
 )
 from ..standard.enums import (
     MagnitudeNormalization,
-    SpectrumMethod,
     SpectrumType,
     Window,
     WindowType,
@@ -147,11 +146,14 @@ def spectral_deconvolve(
         output.time_data = _pad_trim(output.time_data, original_length * 2)
         input.time_data = _pad_trim(input.time_data, original_length * 2)
 
-    input.spectrum_method = SpectrumMethod.FFT
-    output.spectrum_method = SpectrumMethod.FFT
-    _, denum_fft = input.get_spectrum()
-    freqs_hz, num_fft = output.get_spectrum()
+    # The spectra must have exactly the length used for the inverse FFT. The
+    # signals' spectrum parameters (padding to a fast length, scaling) do
+    # not apply here
+    time_length = output.time_data.shape[0]
     fs_hz = output.sampling_rate_hz
+    freqs_hz = np.fft.rfftfreq(time_length, 1 / fs_hz)
+    denum_fft = rfft_scipy(input.time_data, n=time_length, axis=0)
+    num_fft = rfft_scipy(output.time_data, n=time_length, axis=0)
 
     new_time_data = np.zeros_like(output.time_data)
 
@@ -186,7 +188,7 @@ def spectral_deconvolve(
             num_fft[:, n],
             denum_fft[:, n_denum],
             freqs_hz,
-            original_length * 2 if padding else original_length,
+            time_length,
             start_stop_hz=channel_start_stop_hz,
             regularized=apply_regularization,
         )

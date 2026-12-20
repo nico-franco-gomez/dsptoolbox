@@ -43,6 +43,11 @@ Bugfix
 - The CMIF is now computed from the SVD of the FRF matrix H(omega) at every
   frequency (outputs x inputs) instead of an auxiliary matrix built from the
   spectra. Impulse responses are no longer truncated to 1 second
+- `spectral_deconvolve` computes both spectra with exactly the length of the
+  inverse FFT. Before, they were zero-padded to a fast FFT length while the
+  inverse FFT used the signal length, which shifted and smeared the impulse
+  response for most lengths (with and without `padding`). The signals'
+  spectrum parameters (e.g., scaling) no longer affect the result
 
 Misc
 ~~~~

@@ -104,6 +104,51 @@ class TestTransferFunctionsModule:
         expected[0] = 1.0
         np.testing.assert_allclose(h.time_data[:, 0], expected, atol=1e-9)
 
+    def test_spectral_deconvolve_recovers_delay_for_any_length(self):
+        """A delayed copy must deconvolve to an impulse at the delay for
+        lengths that are not fast FFT lengths, with and without padding and
+        regularization. The spectra used to have the fast FFT length while
+        the inverse FFT used the signal length, which smeared the IR.
+
+        """
+        fs = 8_000
+        delay = 37
+        rng = np.random.default_rng(1)
+        for n in (1_009, 3_001, 4_096):
+            x = np.zeros(n)
+            x[: n // 2] = rng.normal(0, 1, n // 2)
+            y = np.roll(x, delay)
+            for padding in (False, True):
+                for regularization, start_stop in ((False, None), (True, [50, 3_000])):
+                    h = dsp.transfer_functions.spectral_deconvolve(
+                        dsp.Signal(None, y, fs),
+                        dsp.Signal(None, x, fs),
+                        apply_regularization=regularization,
+                        start_stop_hz=start_stop,
+                        padding=padding,
+                    ).time_data[:, 0]
+                    assert int(np.argmax(np.abs(h))) == delay
+                    if not regularization:
+                        expected = np.zeros(h.size)
+                        expected[delay] = 1.0
+                        np.testing.assert_allclose(h, expected, atol=1e-8)
+
+    def test_spectral_deconvolve_ignores_spectrum_parameters(self):
+        """The result does not depend on the signals' spectrum scaling."""
+        fs = 8_000
+        rng = np.random.default_rng(2)
+        x = rng.normal(0, 1, 1_000)
+        y = np.roll(x, 10)
+        reference = dsp.transfer_functions.spectral_deconvolve(
+            dsp.Signal(None, y, fs), dsp.Signal(None, x, fs), apply_regularization=False
+        )
+        num = dsp.Signal(None, y, fs)
+        num.spectrum_scaling = dsp.SpectrumScaling.AmplitudeSpectrum
+        h = dsp.transfer_functions.spectral_deconvolve(
+            num, dsp.Signal(None, x, fs), apply_regularization=False
+        )
+        np.testing.assert_allclose(h.time_data, reference.time_data, atol=1e-10)
+
     def test_compute_transfer_function(self):
         # Multi-channel
         dsp.transfer_functions.compute_transfer_function(
