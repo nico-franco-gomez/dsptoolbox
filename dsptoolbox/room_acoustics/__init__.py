@@ -4,7 +4,6 @@ Room Acoustics
 Here are contained some functions that are related to room acoustics.
 
 - `reverb_time()`
-- `complex_mode_indicator_function()`
 - `convolve_rir_on_signal()`
 - `find_ir_start()`
 - `generate_synthetic_rir()`
@@ -12,12 +11,35 @@ Here are contained some functions that are related to room acoustics.
 - `ShoeboxRoom`: class for shoebox rooms. It can be passed to
   `generate_synthetic_rir`.
 
+Modal analysis:
+
+- `identify_modes()`: modes (and residues) of a set of impulse responses with
+  one of the estimators `CMIF`, `MatrixPencil`, `LSCF` (PolyMAX) or
+  `AutoRegressive`.
+- `iter_poles()`: poles for every model order of a parametric estimator
+  (stabilization diagram).
+- `modal_residues()`: residues of given poles (least-squares frequency
+  domain).
+- `ModalModel`, `ModeIdentification`, `StabilityCriteria`: results and
+  settings.
+
 """
 
 from .enums import ReverbTime, RoomAcousticsDescriptor
+from .modal_analysis import (
+    CMIF,
+    LSCF,
+    AutoRegressive,
+    MatrixPencil,
+    ModalModel,
+    ModeIdentification,
+    StabilityCriteria,
+    identify_modes,
+    iter_poles,
+    modal_residues,
+)
 from .room_acoustics import (
     ShoeboxRoom,
-    complex_mode_indicator_function,
     convolve_rir_on_signal,
     descriptors,
     find_ir_start,
@@ -27,7 +49,16 @@ from .room_acoustics import (
 
 __all__ = [
     "reverb_time",
-    "complex_mode_indicator_function",
+    "identify_modes",
+    "iter_poles",
+    "modal_residues",
+    "CMIF",
+    "MatrixPencil",
+    "LSCF",
+    "AutoRegressive",
+    "StabilityCriteria",
+    "ModalModel",
+    "ModeIdentification",
     "convolve_rir_on_signal",
     "find_ir_start",
     "generate_synthetic_rir",

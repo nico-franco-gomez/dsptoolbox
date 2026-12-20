@@ -10,6 +10,18 @@ import dsptoolbox as dsp
 _rng = np.random.default_rng(1)
 
 
+def _cmif(irs, f_range_hz, frequency_resolution_hz=None):
+    """Frequency vector and CMIF curves through `identify_modes()`."""
+    result = dsp.room_acoustics.identify_modes(
+        irs,
+        dsp.room_acoustics.CMIF(frequency_resolution_hz=frequency_resolution_hz),
+        f_range_hz=f_range_hz,
+        fit_residues=False,
+    )
+    assert result.cmif is not None
+    return result.cmif
+
+
 class TestRoomAcousticsModule:
     rir = dsp.ImpulseResponse(
         join(os.path.dirname(__file__), "..", "example_data", "rir.wav")
@@ -134,10 +146,11 @@ class TestRoomAcousticsModule:
         )
         h, _ = dsp.transfer_functions.window_ir(h, 2**10)
 
-        dsp.room_acoustics.complex_mode_indicator_function(h, f_range_hz=(50, 150))
+        cmif = dsp.room_acoustics.CMIF()
+        dsp.room_acoustics.identify_modes(h, cmif, f_range_hz=(50, 150))
 
         h = h.get_channels(0)
-        dsp.room_acoustics.complex_mode_indicator_function(h, f_range_hz=(50, 150))
+        dsp.room_acoustics.identify_modes(h, cmif, f_range_hz=(50, 150))
 
     def test_cmif_peaks_recover_known_frequencies(self):
         """A synthetic IR built as a sum of decaying sinusoids at known
@@ -157,13 +170,20 @@ class TestRoomAcousticsModule:
         td += rng.normal(0, 1e-4, n_samples)
 
         ir = dsp.ImpulseResponse(None, td[:, None], fs, constrain_amplitude=False)
-        f, cmif = dsp.room_acoustics.complex_mode_indicator_function(
-            ir, f_range_hz=(50, 200), frequency_resolution_hz=1.0
-        )
+        f, cmif = _cmif(ir, (50, 200), frequency_resolution_hz=1.0)
         peaks, _ = sig.find_peaks(cmif[:, 0], distance=5)
-        modes = f[peaks]
+        np.testing.assert_allclose(f[peaks], freqs_true, atol=1.0)
 
-        np.testing.assert_allclose(modes, freqs_true, atol=1.0)
+        # The CMIF estimator picks the same peaks and estimates the decay rate
+        result = dsp.room_acoustics.identify_modes(
+            ir,
+            dsp.room_acoustics.CMIF(frequency_resolution_hz=0.25),
+            f_range_hz=(50, 200),
+        )
+        np.testing.assert_allclose(result.model.frequency_hz, freqs_true, atol=0.3)
+        np.testing.assert_allclose(result.model.decay_rate_1_per_s, 10.0, rtol=0.2)
+        assert result.model.residues is not None
+        assert result.stabilization == []
 
     def test_convolve_rir_on_signal(self):
         speech = dsp.Signal(
@@ -345,7 +365,7 @@ class TestRoomAcousticsModule:
         rng = np.random.default_rng(3)
         td = rng.normal(0, 0.1, (1_000, 3))
         ir = dsp.ImpulseResponse(None, td, 2_000, constrain_amplitude=False)
-        f, cmif = dsp.room_acoustics.complex_mode_indicator_function(ir)
+        f, cmif = _cmif(ir, (0.0, 1_000.0))
         assert cmif.shape == (len(f), 1)
         expected = np.sum(np.abs(np.fft.rfft(td, axis=0)) ** 2, axis=1)
         np.testing.assert_allclose(cmif[:, 0], expected, rtol=1e-10)
@@ -357,7 +377,7 @@ class TestRoomAcousticsModule:
         irs = [
             dsp.ImpulseResponse(None, td, fs, constrain_amplitude=False) for td in tds
         ]
-        _, cmif = dsp.room_acoustics.complex_mode_indicator_function(irs)
+        _, cmif = _cmif(irs, (0.0, fs / 2))
         assert cmif.shape == (n // 2 + 1, 2)
         H = np.stack([np.fft.rfft(td, axis=0) for td in tds], axis=-1)
         for k in (0, 17, 200):
@@ -379,13 +399,11 @@ class TestRoomAcousticsModule:
         for a, b in weights:
             td = decay[:, None] * (a * shape_1 + b * shape_2)[None, :]
             irs.append(dsp.ImpulseResponse(None, td, fs, constrain_amplitude=False))
-        f, cmif = dsp.room_acoustics.complex_mode_indicator_function(
-            irs, f_range_hz=(50.0, 150.0)
-        )
+        f, cmif = _cmif(irs, (50.0, 150.0))
         assert f[np.argmax(cmif[:, 0])] == pytest.approx(100.0, abs=1.0)
         assert f[np.argmax(cmif[:, 1])] == pytest.approx(100.0, abs=1.0)
         # Rank-1 input (single input) has no secondary curve
-        _, cmif_single = dsp.room_acoustics.complex_mode_indicator_function(irs[0])
+        _, cmif_single = _cmif(irs[0], (50.0, 150.0))
         assert cmif_single.shape[1] == 1
 
     def test_cmif_does_not_truncate_long_irs(self):
@@ -393,13 +411,9 @@ class TestRoomAcousticsModule:
         ir = dsp.ImpulseResponse(
             None, np.zeros((3 * fs, 1)) + 1e-3, fs, constrain_amplitude=False
         )
-        f, _ = dsp.room_acoustics.complex_mode_indicator_function(
-            ir, frequency_resolution_hz=1.0
-        )
+        f, _ = _cmif(ir, (1.0, 100.0), frequency_resolution_hz=1.0)
         assert f[1] - f[0] == pytest.approx(1 / 3)
-        f, _ = dsp.room_acoustics.complex_mode_indicator_function(
-            ir, frequency_resolution_hz=0.1
-        )
+        f, _ = _cmif(ir, (1.0, 100.0), frequency_resolution_hz=0.1)
         assert f[1] - f[0] == pytest.approx(0.1)
 
     def test_cmif_does_not_modify_input(self):
@@ -407,7 +421,7 @@ class TestRoomAcousticsModule:
             np.random.default_rng(0).normal(0, 0.05, (48000, 1)), 48000
         )
         ir.spectrum_method = dsp.SpectrumMethod.WelchPeriodogram
-        dsp.room_acoustics.complex_mode_indicator_function(ir)
+        _cmif(ir, (20.0, 200.0))
         assert ir.spectrum_method == dsp.SpectrumMethod.WelchPeriodogram
 
     def test_convolve_rir_uses_direct_convolution_for_similar_lengths(self):
@@ -425,3 +439,148 @@ class TestRoomAcousticsModule:
                 : len(s), :
             ]
             np.testing.assert_allclose(out.time_data, expected, atol=1e-9)
+
+
+def _modal_irs(fs=4_000, duration_s=1.5, extra_poles=(), seed=0):
+    """Synthetic FRF matrix (3 outputs, 2 inputs) from known modes. Returns
+    the IRs, the in-band poles and their residues."""
+    rng = np.random.default_rng(seed)
+    n = int(duration_s * fs)
+    t = np.arange(n) / fs
+    f0 = np.array([43.0, 61.5, 78.0, 97.0, 118.0, 131.0, 152.0, 177.0])
+    sigma = rng.uniform(5, 12, len(f0))
+    poles = -sigma + 2j * np.pi * f0
+    residues = 40 * (
+        rng.normal(size=(len(f0), 3, 2)) + 1j * rng.normal(size=(len(f0), 3, 2))
+    )
+    all_poles = np.concatenate([poles, np.asarray(extra_poles, dtype=np.complex128)])
+    all_res = np.concatenate(
+        [residues, 40 * np.ones((len(extra_poles), 3, 2), dtype=np.complex128)]
+    )
+    td = np.zeros((n, 3, 2))
+    for p, r in zip(all_poles, all_res, strict=True):
+        td += 2 * np.real(r[None] * np.exp(p * t)[:, None, None]) / fs
+    td += 1e-5 * np.abs(td).max() * rng.standard_normal(td.shape)
+    irs = [
+        dsp.ImpulseResponse(None, td[..., i], fs, constrain_amplitude=False)
+        for i in range(2)
+    ]
+    return irs, poles, residues
+
+
+class TestModalAnalysis:
+    f_range = (30.0, 200.0)
+
+    @pytest.mark.parametrize(
+        "estimator",
+        [
+            dsp.room_acoustics.MatrixPencil(),
+            dsp.room_acoustics.LSCF(),
+            dsp.room_acoustics.AutoRegressive(orders=tuple(range(8, 61, 4))),
+        ],
+    )
+    @pytest.mark.parametrize("f_range", [(30.0, 200.0), (0.0, 200.0)])
+    def test_parametric_estimators_recover_modes(self, estimator, f_range):
+        irs, poles, _ = _modal_irs()
+        result = dsp.room_acoustics.identify_modes(irs, estimator, f_range)
+        found = result.model.poles_s
+        assert len(found) <= len(poles) + 1
+        for p in poles:
+            j = np.argmin(np.abs(found.imag - p.imag))
+            assert abs(found[j].imag - p.imag) / (2 * np.pi) < 0.1
+            assert abs(found[j].real - p.real) < 0.05 * abs(p.real)
+        assert np.all(result.stable_orders >= 3)
+        assert len(result.stabilization) == len(estimator.orders)
+        assert result.cmif is None
+
+    def test_iter_poles_yields_poles_in_band(self):
+        irs, _, _ = _modal_irs()
+        estimator = dsp.room_acoustics.MatrixPencil(orders=(8, 16, 24))
+        orders = []
+        for order, s in dsp.room_acoustics.iter_poles(irs, estimator, self.f_range):
+            orders.append(order)
+            f = s.imag / (2 * np.pi)
+            assert np.all((f >= self.f_range[0]) & (f <= self.f_range[1]))
+            assert np.all(s.real < 0)
+            assert np.all(np.diff(f) >= 0)
+        assert orders == [8, 16, 24]
+
+    def test_single_ir_with_one_channel(self):
+        irs, poles, _ = _modal_irs()
+        result = dsp.room_acoustics.identify_modes(
+            irs[0].get_channels(0), dsp.room_acoustics.MatrixPencil(), self.f_range
+        )
+        assert result.model.residues.shape == (len(result.model.poles_s), 1, 1)
+        assert len(result.model.poles_s) >= len(poles) - 1
+
+    def test_modal_residues_with_known_poles(self):
+        irs, poles, residues = _modal_irs()
+        model = dsp.room_acoustics.modal_residues(irs, poles, self.f_range)
+        assert model.residues.shape == (len(poles), 3, 2)
+        err = np.abs(model.residues - residues) / np.abs(residues).max()
+        assert err.max() < 0.03
+
+        # Synthesis in the time and frequency domains
+        fs = irs[0].sampling_rate_hz
+        td = np.stack([ir.time_data for ir in irs], axis=-1)
+        rec = model.to_ir(fs, td.shape[0])
+        td_rec = np.stack([ir.time_data for ir in rec], axis=-1)
+        assert np.linalg.norm(td_rec - td) / np.linalg.norm(td) < 0.03
+
+        f = np.fft.rfftfreq(td.shape[0], 1 / fs)
+        band = (f >= 40) & (f <= 190)
+        h = np.fft.rfft(td, axis=0)[band]
+        h_model = model.frequency_response(f[band])
+        assert np.linalg.norm(h_model - h) / np.linalg.norm(h) < 0.01
+
+    def test_residual_terms_absorb_out_of_band_modes(self):
+        extra = [-10 + 2j * np.pi * 15.0, -10 + 2j * np.pi * 320.0]
+        irs, poles, residues = _modal_irs(extra_poles=extra)
+        errors = []
+        for residual_terms in (False, True):
+            model = dsp.room_acoustics.modal_residues(
+                irs, poles, self.f_range, residual_terms=residual_terms
+            )
+            errors.append(np.abs(model.residues - residues).max())
+        assert errors[1] < 0.5 * errors[0]
+        assert model.upper_residuals.shape == (2, 3, 2)
+        assert model.lower_residuals.shape == (2, 3, 2)
+
+    def test_modal_model_properties(self):
+        poles = np.array([-5 + 2j * np.pi * 50.0, -10 + 2j * np.pi * 80.0])
+        model = dsp.room_acoustics.ModalModel(poles, None, None, None, (40, 90))
+        np.testing.assert_allclose(model.frequency_hz, [50.0, 80.0])
+        np.testing.assert_allclose(model.decay_rate_1_per_s, [5.0, 10.0])
+        np.testing.assert_allclose(model.t60_s, 3 * np.log(10) / np.array([5, 10]))
+        np.testing.assert_allclose(model.q_factor, np.abs(poles) / (2 * -poles.real))
+        np.testing.assert_allclose(model.damping_ratio, -poles.real / np.abs(poles))
+
+    def test_cmif_modes_without_decay_rate_get_no_residues(self):
+        irs, _, _ = _modal_irs()
+        result = dsp.room_acoustics.identify_modes(
+            irs, dsp.room_acoustics.CMIF(), self.f_range
+        )
+        known = np.isfinite(result.model.poles_s)
+        assert np.all(np.isfinite(result.model.residues[known]))
+        assert np.all(np.isnan(result.model.residues[~known]))
+        assert np.all(result.stable_orders == 0)
+
+    def test_antiresonances_have_no_residues(self):
+        irs, _, _ = _modal_irs()
+        result = dsp.room_acoustics.identify_modes(
+            irs, dsp.room_acoustics.CMIF(antiresonances=True), self.f_range
+        )
+        assert result.model.residues is None
+
+    def test_invalid_settings(self):
+        with pytest.raises(AssertionError):
+            dsp.room_acoustics.MatrixPencil(orders=(20, 10))
+        with pytest.raises(AssertionError):
+            dsp.room_acoustics.AutoRegressive(
+                method=dsp.filterbanks.ArmaMethod.MatrixPencil
+            )
+        irs, _, _ = _modal_irs()
+        with pytest.raises(AssertionError):
+            dsp.room_acoustics.identify_modes(
+                irs, dsp.room_acoustics.LSCF(), (200.0, 100.0)
+            )

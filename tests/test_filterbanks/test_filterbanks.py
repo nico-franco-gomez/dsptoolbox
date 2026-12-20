@@ -533,10 +533,68 @@ class TestFilterbanksModule:
             dsp.filterbanks.ArmaMethod.SteiglitzMcBride,
             dsp.filterbanks.ArmaMethod.Prony,
             dsp.filterbanks.ArmaMethod.Burg,
+            dsp.filterbanks.ArmaMethod.MatrixPencil,
+            dsp.filterbanks.ArmaMethod.LSCF,
         ]:
             dsp.filterbanks.arma(rir, 10, 0, method=m)
             dsp.filterbanks.arma(rir, 10, 1, method=m)
             dsp.filterbanks.arma(rir, 10, 11, method=m)
+
+    @pytest.mark.parametrize(
+        "method",
+        [dsp.filterbanks.ArmaMethod.MatrixPencil, dsp.filterbanks.ArmaMethod.LSCF],
+    )
+    @pytest.mark.parametrize("order_a,order_b", [(10, 0), (10, 4), (11, 10), (10, 14)])
+    def test_arma_pole_methods_build_stable_zpk_filters(self, method, order_a, order_b):
+        rir = dsp.ImpulseResponse(
+            os.path.join(
+                os.path.dirname(__file__), "..", "..", "example_data", "rir.wav"
+            )
+        )
+        filt = dsp.filterbanks.arma(rir, order_a, order_b, method=method)
+        assert hasattr(filt, "sos") and not hasattr(filt, "ba")
+        _, p, _ = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        assert np.all(np.abs(p) < 1)
+
+    def test_arma_matrix_pencil_with_clustered_low_frequency_poles(self):
+        """Ten lightly damped modes between 40 and 190 Hz at 8 kHz: their poles
+        are clustered close to z = 1, where polynomial coefficients are too
+        badly conditioned. The matrix pencil filter (poles, zeros and gain)
+        reproduces the IR closely."""
+        fs = 8_000
+        t = np.arange(fs) / fs
+        rng = np.random.default_rng(0)
+        f0 = np.sort(rng.uniform(40, 190, 10))
+        sigma = rng.uniform(4, 12, 10)
+        td = sum(
+            np.exp(-s * t) * np.cos(2 * np.pi * f * t + rng.uniform(0, 6))
+            for f, s in zip(f0, sigma, strict=True)
+        )
+        ir = dsp.ImpulseResponse(None, td[:, None], fs, constrain_amplitude=False)
+        filt = dsp.filterbanks.arma(
+            ir, 20, 19, method=dsp.filterbanks.ArmaMethod.MatrixPencil
+        )
+        _, p, _ = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        p_true = np.exp((-sigma + 2j * np.pi * f0) / fs)
+        assert np.max(np.min(np.abs(p_true[:, None] - p[None, :]), axis=1)) < 1e-9
+        y = filt.get_ir(length_samples=fs).time_data[:, 0]
+        assert np.linalg.norm(y - td) / np.linalg.norm(td) < 0.02
+
+    def test_arma_lscf_with_poles_spread_over_the_band(self):
+        fs = 1_000
+        t = np.arange(fs) / fs
+        rng = np.random.default_rng(2)
+        f0 = np.array([45.0, 120.0, 210.0, 330.0, 420.0])
+        sigma = rng.uniform(4, 12, len(f0))
+        td = sum(
+            np.exp(-s * t) * np.cos(2 * np.pi * f * t + rng.uniform(0, 6))
+            for f, s in zip(f0, sigma, strict=True)
+        )
+        ir = dsp.ImpulseResponse(None, td[:, None], fs, constrain_amplitude=False)
+        filt = dsp.filterbanks.arma(ir, 20, 19, method=dsp.filterbanks.ArmaMethod.LSCF)
+        _, p, _ = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        p_true = np.exp((-sigma + 2j * np.pi * f0) / fs)
+        assert np.max(np.min(np.abs(p_true[:, None] - p[None, :]), axis=1)) < 1e-4
 
     def test_arma_recovers_spectrum_of_a_simple_resonator(self):
         """Easy case for the default `ArmaMethod.YuleWalker`: a two-pole,

@@ -12,8 +12,19 @@ Unreleased
 ----------
 Added
 ~~~~~
-- `complex_mode_indicator_function` in ``room_acoustics``: CMIF of a multi-input,
-  multi-output FRF matrix, returning all singular-value curves
+- Modal analysis in ``room_acoustics``: `identify_modes` finds the modes of a
+  multi-input, multi-output FRF matrix with the estimators `CMIF`,
+  `MatrixPencil`, `LSCF` (PolyMAX for several inputs) or `AutoRegressive`. The
+  parametric estimators use a stabilization over model orders
+  (`StabilityCriteria`); `iter_poles` yields the poles of every order
+- `modal_residues` in ``room_acoustics``: least-squares frequency-domain fit of
+  the residues of given poles, with residual terms for out-of-band modes. The
+  resulting `ModalModel` gives the modal parameters, frequency responses and
+  impulse responses
+- `ArmaMethod.MatrixPencil` and `ArmaMethod.LSCF` for `filterbanks.arma`. These
+  filters are always stable and are created from zeros, poles and gain
+  (second-order sections) instead of polynomial coefficients
+- `pencil_fraction` parameter of `filterbanks.arma`
 
 Bugfix
 ~~~~~~
@@ -21,10 +32,18 @@ Bugfix
   frequency (outputs x inputs) instead of an auxiliary matrix built from the
   spectra. Impulse responses are no longer truncated to 1 second
 
+Misc
+~~~~
+- `filterbanks.arma` documents the poor conditioning of polynomial coefficients
+  for clustered (e.g., low-frequency) poles at high orders
+
 Removed
 ~~~~~~~
-- `find_modes` in ``room_acoustics`` (breaking). Use
-  `complex_mode_indicator_function` and pick the peaks of its primary curve
+- `find_modes` in ``room_acoustics`` (breaking). Use `identify_modes` instead
+- `complex_mode_indicator_function` in ``room_acoustics`` (breaking). Use
+  `identify_modes` with the `CMIF` estimator: the result contains the CMIF
+  curves (`ModeIdentification.cmif`) and the modes at the peaks of the primary
+  curve
 
 `0.11.1 <https://pypi.org/project/dsptoolbox/0.11.1>`_ -
 ---------------------

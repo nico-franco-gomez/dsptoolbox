@@ -8,7 +8,7 @@ from scipy.signal import convolve, oaconvolve
 
 from ..classes import Filter, ImpulseResponse, MultiBandSignal, Signal
 from ..filterbanks import fractional_octave_bands, linkwitz_riley_crossovers
-from ..helpers.other import _pad_trim, find_nearest_points_index_in_vector
+from ..helpers.other import _pad_trim
 from ..helpers.rng import RngLike, _get_rng
 from ..standard.enums import (
     FilterBankMode,
@@ -19,7 +19,6 @@ from ._room_acoustics import (
     ShoeboxRoom,
     _add_reverberant_tail_noise,
     _c80_from_rir,
-    _complex_mode_identification,
     _d50_from_rir,
     _find_ir_start,
     _generate_rir,
@@ -138,102 +137,6 @@ def reverb_time(
             + " ImpulseResponse or MultiBandSignal"
         )
     return reverberation_times, correlation_coefficients
-
-
-def complex_mode_indicator_function(
-    irs: ImpulseResponse | list[ImpulseResponse],
-    f_range_hz: tuple[float, float] | None = None,
-    frequency_resolution_hz: float | None = None,
-    antiresonances: bool = False,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Compute the complex mode indicator function (CMIF) of a set of
-    impulse responses arranged as a frequency response function (FRF) matrix
-    H(omega) with shape (outputs, inputs).
-
-    Parameters
-    ----------
-    irs : `ImpulseResponse` or list of `ImpulseResponse`
-        A single `ImpulseResponse` is interpreted as one input (e.g., a source)
-        with its channels as outputs (e.g., receivers). A list is interpreted
-        as one `ImpulseResponse` per input, all of them with the same outputs
-        (channels), sampling rate and length.
-    f_range_hz : tuple[float, float], optional
-        Frequency range to return. Pass `None` to return all frequencies.
-        Default: `None`.
-    frequency_resolution_hz : float, optional
-        Desired frequency resolution. The IRs are zero-padded to reach it, but
-        they are never truncated: if they are already long enough, their
-        natural (finer) resolution is kept. Pass `None` to use the natural
-        resolution. Default: `None`.
-    antiresonances : bool, optional
-        When `True`, each spectrum is inverted (element-wise) so that
-        antiresonances appear as peaks. Default: `False`.
-
-    Returns
-    -------
-    frequency_hz : NDArray[np.float64]
-        Frequency vector.
-    cmif : NDArray[np.float64]
-        Squared singular values with shape (frequency, min(outputs, inputs)),
-        sorted in descending order. Column 0 is the primary CMIF.
-
-    Notes
-    -----
-    - For a single input (or output), there is only one CMIF curve. It
-      corresponds to the sum of squared magnitudes of all responses. Further
-      curves, which allow separating closely-spaced or repeated modes, only
-      exist with multiple inputs and outputs.
-    - The singular values are invariant to a phase factor per output or per
-      input (e.g., a delay per receiver or per source), but not to arbitrary
-      phase differences between single responses.
-
-    References
-    ----------
-    - R. J. Allemang, D. L. Brown. A complete review of the complex mode
-      indicator function (CMIF) with applications. ISMA 2006.
-      http://papers.vibetech.com/Paper17-CMIF.pdf
-
-    """
-    if isinstance(irs, ImpulseResponse):
-        irs = [irs]
-    assert len(irs) > 0, "At least one impulse response must be passed"
-    for ir in irs:
-        assert type(ir) is ImpulseResponse, "Only impulse responses are valid"
-    fs = irs[0].sampling_rate_hz
-    n_outputs = irs[0].number_of_channels
-    length = irs[0].length_samples
-    for ir in irs[1:]:
-        assert ir.sampling_rate_hz == fs, "Sampling rates do not match"
-        assert ir.number_of_channels == n_outputs, (
-            "All impulse responses must have the same number of channels"
-        )
-        assert ir.length_samples == length, (
-            "All impulse responses must have the same length"
-        )
-
-    n_fft = length
-    if frequency_resolution_hz is not None:
-        assert frequency_resolution_hz > 0, "Frequency resolution must be positive"
-        n_fft = max(length, int(np.ceil(fs / frequency_resolution_hz)))
-
-    # Shape (frequency, output, input)
-    spectra = np.stack(
-        [np.fft.rfft(ir.time_data, n=n_fft, axis=0) for ir in irs], axis=-1
-    )
-    f = np.fft.rfftfreq(n_fft, 1 / fs)
-
-    if f_range_hz is not None:
-        assert len(f_range_hz) == 2, (
-            "Range of frequencies must have a minimum and a maximum value"
-        )
-        ids = find_nearest_points_index_in_vector(f_range_hz, f)
-        f = f[ids[0] : ids[1] + 1]
-        spectra = spectra[ids[0] : ids[1] + 1]
-
-    if antiresonances:
-        spectra = 1 / spectra
-
-    return f, _complex_mode_identification(spectra)
 
 
 def convolve_rir_on_signal(
