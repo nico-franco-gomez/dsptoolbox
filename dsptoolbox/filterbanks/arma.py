@@ -3,7 +3,7 @@
 import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import lstsq
-from scipy.signal import freqz
+from scipy.signal import freqz, tf2zpk
 
 from ..classes import Filter, ImpulseResponse
 from ..helpers.ar_estimation import (
@@ -131,19 +131,22 @@ def arma(
     - `Prony` and `SteiglitzMcBride` approximate both AR and MA parameters directly,
       whereas the initial estimate used by `SteiglitzMcBride` for the AR parameters
       is the output of `YuleWalker`.
-    - `YuleWalker` and `Burg` are ensured to deliver stable filters. `Prony` and
-      `SteiglitzMcBride` could potentially give unstable filters in some cases. This
-      should always be assessed.
+    - Unstable poles are reflected inside the unit circle (z -> 1/z*) for every
+      method, so the returned filter is always stable. `Prony` and `SteiglitzMcBride`
+      can deliver unstable poles (`YuleWalker` and `Burg` only through numerical
+      errors). For the methods with polynomial coefficients, the gain is corrected so
+      that the magnitude response is kept, while the phase response changes. A filter
+      with reflected poles is created from zeros, poles and gain, otherwise from its
+      (b, a) coefficients. `SteiglitzMcBride` also reflects unstable poles in every
+      iteration.
     - A number of iterations must be passed for `SteiglitzMcBride`.
-    - `MatrixPencil` and `LSCF` deliver the poles. Poles outside the unit circle are
-      reflected inside (z -> 1/z*), so these filters are always stable. For
-      `order_b >= order_a - 1`, the numerator is fitted in a partial-fraction basis
-      (with an FIR part for `order_b >= order_a`) and the zeros are computed from a
-      state-space realization, so that no polynomial is formed. Lower numerator
-      orders are fitted with polynomial coefficients, which is only robust for low
-      `order_b` (e.g., 0 for an all-pole filter). The filter is created from zeros,
-      poles and gain (second-order sections). The other methods return a filter
-      with polynomial (b, a) coefficients.
+    - `MatrixPencil` and `LSCF` deliver the poles. Their numerator is fitted after
+      the reflection of unstable poles. For `order_b >= order_a - 1`, it is fitted in a
+      partial-fraction basis (with an FIR part for `order_b >= order_a`) and the zeros
+      are computed from a state-space realization, so that no polynomial is formed.
+      Lower numerator orders are fitted with polynomial coefficients, which is only
+      robust for low `order_b` (e.g., 0 for an all-pole filter). These filters are
+      always created from zeros, poles and gain (second-order sections).
     - Polynomial coefficients are badly conditioned for high orders when poles are
       clustered, e.g., many low-frequency poles at a high sampling rate (close to
       z = 1). Then, rounding errors alone can move poles by several Hz and make the
@@ -220,4 +223,19 @@ def arma(
                 ir.time_data[:, 0], order_b, order_a, n_iterations_steiglitz_mcbride
             )
 
-    return Filter.from_ba(b, a, ir.sampling_rate_hz)
+    return _filter_with_stable_poles(b, a, ir.sampling_rate_hz)
+
+
+def _filter_with_stable_poles(
+    b: NDArray[np.float64], a: NDArray[np.float64], sampling_rate_hz: int
+) -> Filter:
+    """Filter from b and a. If there are unstable poles, they are reflected inside
+    the unit circle (z -> 1/z*) and the gain is corrected by 1/|p| for every
+    reflected pole p, which keeps the magnitude response. The filter is then created
+    from zeros, poles and gain."""
+    z, p, k = tf2zpk(b, a)
+    p, reflected = _reflect_unstable(p)
+    if not np.any(reflected):
+        return Filter.from_ba(b, a, sampling_rate_hz)
+    k = k * np.prod(np.abs(p[reflected]))
+    return Filter.from_zpk(z, p, k, sampling_rate_hz)

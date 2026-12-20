@@ -540,6 +540,31 @@ class TestFilterbanksModule:
             dsp.filterbanks.arma(rir, 10, 1, method=m)
             dsp.filterbanks.arma(rir, 10, 11, method=m)
 
+    def test_arma_reflects_unstable_poles_and_keeps_magnitude(self):
+        """Prony recovers the exact (unstable) poles of a growing response. They
+        are reflected inside the unit circle with a gain correction, so that the
+        magnitude response is kept."""
+        fs = 8_000
+        p_true = np.array([1.002 * np.exp(0.2j), 1.002 * np.exp(-0.2j), 0.6])
+        b = np.array([1.0, 0.3])
+        a = np.real(np.poly(p_true))
+        x = np.zeros(300)
+        x[0] = 1.0
+        ir = dsp.ImpulseResponse(
+            None, sig.lfilter(b, a, x)[:, None], fs, constrain_amplitude=False
+        )
+        filt = dsp.filterbanks.arma(ir, 3, 1, method=dsp.filterbanks.ArmaMethod.Prony)
+        assert hasattr(filt, "sos")
+        _, p, _ = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        expected = np.where(np.abs(p_true) > 1, 1 / np.conj(p_true), p_true)
+        np.testing.assert_allclose(np.sort_complex(p), np.sort_complex(expected))
+        freqs = np.linspace(20.0, fs / 2 * 0.95, 200)
+        np.testing.assert_allclose(
+            np.abs(filt.get_transfer_function(freqs)),
+            np.abs(sig.freqz(b, a, freqs, fs=fs)[1]),
+            rtol=1e-6,
+        )
+
     @pytest.mark.parametrize(
         "method",
         [dsp.filterbanks.ArmaMethod.MatrixPencil, dsp.filterbanks.ArmaMethod.LSCF],

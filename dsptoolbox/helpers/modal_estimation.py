@@ -23,15 +23,10 @@ from numpy.typing import NDArray
 from scipy.linalg import eigvals
 from scipy.signal import find_peaks, resample_poly
 
-# Upper limits for the Hankel matrix of the matrix pencil. Only the first
-# `width + rows` samples of a response are used.
 MAX_PENCIL_ROWS = 4000
 MAX_PENCIL_WIDTH = 1500
 
 
-# ============================================================================
-# Pole utilities
-# ============================================================================
 def _reflect_unstable(
     z: NDArray[np.complex128],
 ) -> tuple[NDArray[np.complex128], NDArray[np.bool_]]:
@@ -78,9 +73,6 @@ def _band_decimate(x: NDArray[np.float64], factor: int) -> NDArray[np.float64]:
     return resample_poly(x, 1, factor, axis=0)
 
 
-# ============================================================================
-# Matrix pencil
-# ============================================================================
 def _hankel(y: NDArray[np.float64], width: int) -> NDArray[np.float64]:
     """Hankel matrix with rows y[k : k + width + 1]."""
     rows = y.size - width
@@ -143,9 +135,6 @@ def _matrix_pencil_poles(
     return _pencil_poles(_pencil_right_vectors(signals, width, order), order)
 
 
-# ============================================================================
-# Least-squares complex frequency domain (LSCF / PolyMAX)
-# ============================================================================
 def _lscf_reduced_matrix(
     omega_rad: NDArray[np.float64],
     h: NDArray[np.complex128],
@@ -175,7 +164,6 @@ def _lscf_reduced_matrix(
     size = m * (order + 1)
     total = np.zeros((size, size))
     for o in range(n_out):
-        # Columns ordered (power r, input i) -> r * m + i
         y = -(basis[:, :, None] * h[:, o, None, :]).reshape(n_f, size)
         s = (basis.conj().T @ y).real
         total += (y.conj().T @ y).real - s.T @ r_inv @ s
@@ -198,7 +186,6 @@ def _lscf_poles(
     m = h.shape[2]
     m_red = _lscf_reduced_matrix(omega_rad, h, order, dt)
     k = m * order
-    # Highest-power coefficient fixed to identity
     alpha = -np.linalg.lstsq(m_red[:k, :k], m_red[:k, k:], rcond=None)[0]
     companion = np.zeros((k, k))
     if order > 1:
@@ -208,9 +195,6 @@ def _lscf_poles(
     return np.linalg.eigvals(companion)
 
 
-# ============================================================================
-# Filter for given poles (filter design)
-# ============================================================================
 def _split_poles(
     poles_z: NDArray[np.complex128],
 ) -> tuple[NDArray[np.complex128], NDArray[np.float64]]:
@@ -280,7 +264,6 @@ def _zpk_from_partial_fractions(
     is ever formed.
 
     """
-    # r / (1 - p z^-1) = r + r p / (z - p)
     n = 2 * len(pairs) + len(reals) + max(len(direct) - 1, 0)
     a = np.zeros((n, n))
     b = np.zeros(n)
@@ -300,7 +283,6 @@ def _zpk_from_partial_fractions(
         i += 1
     if len(direct) > 0:
         d += float(direct[0])
-        # Delay line for d_1 z^-1 + ... + d_M z^-M
         n_delay = len(direct) - 1
         if n_delay > 0:
             b[i] = 1.0
@@ -324,7 +306,6 @@ def _zpk_from_partial_fractions(
     mass[:n, :n] = np.eye(n)
     zeros = eigvals(system, mass)
     zeros = zeros[np.isfinite(zeros)]
-    # Gain from the response at a point on the unit circle away from the poles
     z0 = np.exp(1j * np.pi * 0.987654321)
     h0 = d + np.sum(c * np.linalg.solve(z0 * np.eye(n) - a, b))
     ratio = (
@@ -372,7 +353,6 @@ def _zpk_for_poles(
     delay = int(nonzero[0])
     b = b[delay:]
     zeros = np.roots(b).astype(np.complex128)
-    # B(z^-1) / A(z^-1) = b0 z^(na - nb - delay) prod(z - zi) / prod(z - p)
     excess = order_a - (len(b) - 1) - delay
     if excess > 0:
         zeros = np.concatenate([zeros, np.zeros(excess)])
@@ -381,9 +361,6 @@ def _zpk_for_poles(
     return zeros, poles_z, float(b[0])
 
 
-# ============================================================================
-# Stabilization
-# ============================================================================
 def _stabilize(
     per_order: list[NDArray[np.complex128]],
     frequency_tolerance: float,
@@ -438,7 +415,6 @@ def _stabilize(
         stable_sigma.extend(sigma[mask])
         stable_order.extend([k] * int(mask.sum()))
 
-    # Clustering in frequency order: join the closest compatible cluster
     clusters: list[list[int]] = []
     centres: list[tuple[float, float]] = []
     for i in np.argsort(stable_f):
@@ -477,9 +453,6 @@ def _stabilize(
     )
 
 
-# ============================================================================
-# Peak picking (mode indicator functions)
-# ============================================================================
 def _indicator_peaks(
     f: NDArray[np.float64],
     power: NDArray[np.float64],
@@ -543,9 +516,6 @@ def _half_power_decay(
     return float(np.pi * width) if width > 0 else np.nan
 
 
-# ============================================================================
-# Residues: least-squares frequency domain (LSFD)
-# ============================================================================
 def _modal_basis(
     omega_rad: NDArray[np.float64],
     poles_s: NDArray[np.complex128],

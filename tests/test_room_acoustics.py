@@ -520,7 +520,6 @@ class TestModalAnalysis:
         err = np.abs(model.residues - residues) / np.abs(residues).max()
         assert err.max() < 0.03
 
-        # Synthesis in the time and frequency domains
         fs = irs[0].sampling_rate_hz
         td = np.stack([ir.time_data for ir in irs], axis=-1)
         rec = model.to_ir(fs, td.shape[0])

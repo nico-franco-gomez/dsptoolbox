@@ -25,6 +25,11 @@ Added
   filters are always stable and are created from zeros, poles and gain
   (second-order sections) instead of polynomial coefficients
 - `pencil_fraction` parameter of `filterbanks.arma`
+- `filterbanks.arma` reflects unstable poles inside the unit circle for every
+  method, so the filter is always stable. For the methods with polynomial
+  coefficients, the gain is corrected to keep the magnitude response and the
+  filter is then created from zeros, poles and gain. `SteiglitzMcBride` also
+  reflects unstable poles in every iteration, so it no longer diverges
 
 Bugfix
 ~~~~~~

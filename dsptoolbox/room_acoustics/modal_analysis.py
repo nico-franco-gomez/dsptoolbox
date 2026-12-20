@@ -29,9 +29,6 @@ from ..helpers.other import find_nearest_points_index_in_vector
 from ._room_acoustics import _complex_mode_identification
 
 
-# ============================================================================
-# Estimators
-# ============================================================================
 def _check_orders(orders: tuple[int, ...]) -> None:
     assert len(orders) > 0, "At least one model order is needed"
     assert all(o >= 1 for o in orders), "Model orders must be positive"
@@ -264,9 +261,6 @@ class StabilityCriteria:
         )
 
 
-# ============================================================================
-# Results
-# ============================================================================
 @dataclass(frozen=True, eq=False)
 class ModalModel:
     """Modal model of an FRF matrix with shape (outputs, inputs):
@@ -383,7 +377,7 @@ class ModalModel:
         assert self.residues is not None, "The model has no residues"
         usable = self._usable()
         t = np.arange(length_samples) / sampling_rate_hz
-        decays = np.exp(self.poles_s[usable][:, None] * t[None, :])  # (mode, time)
+        decays = np.exp(self.poles_s[usable][:, None] * t[None, :])
         td = (
             2
             * np.real(np.einsum("kt,koi->toi", decays, self.residues[usable]))
@@ -425,9 +419,6 @@ class ModeIdentification:
     cmif: tuple[NDArray[np.float64], NDArray[np.float64]] | None
 
 
-# ============================================================================
-# Input handling
-# ============================================================================
 def _as_list(irs: ImpulseResponse | list[ImpulseResponse]) -> list[ImpulseResponse]:
     if isinstance(irs, ImpulseResponse):
         irs = [irs]
@@ -480,9 +471,6 @@ def _frf_matrix(
     return f, spectra
 
 
-# ============================================================================
-# Public functions
-# ============================================================================
 def iter_poles(
     irs: ImpulseResponse | list[ImpulseResponse],
     estimator: ParametricEstimator,

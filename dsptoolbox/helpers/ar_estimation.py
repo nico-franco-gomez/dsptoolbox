@@ -319,13 +319,28 @@ def _prony(
     return b, a
 
 
+def _reflect_unstable_roots(a: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Denominator polynomial with its roots outside the unit circle reflected
+    inside (z -> 1/z*). It is returned unchanged when all roots are inside."""
+    if not np.all(np.isfinite(a)):
+        return a
+    roots = np.roots(a)
+    outside = np.abs(roots) >= 1.0
+    if not np.any(outside):
+        return a
+    roots[outside] = 1.0 / np.conj(roots[outside])
+    return a[0] * np.real(np.poly(roots))
+
+
 def _steiglitz_mcbride(
     h: NDArray[np.float64], order_b: int, order_a: int, n_iterations: int
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Compute linear model via Steiglitz-McBride iteration.
 
     Finds coefficients of the system B(z)/A(z) with approximate impulse response `h`,
-    `order_a` poles and `order_b` zeros.
+    `order_a` poles and `order_b` zeros. Unstable poles of the denominator are
+    reflected inside the unit circle before it is used as a prefilter, so that the
+    iterations do not diverge.
 
     Parameters
     ----------
@@ -356,6 +371,7 @@ def _steiglitz_mcbride(
     impulse[0] = 1.0
 
     for _ in range(n_iterations):
+        a = _reflect_unstable_roots(a)
         # Filter the impulse response and the unit impulse through 1/A(z)
         u = lfilter([1.0], a, h)
         v = lfilter([1.0], a, impulse)
