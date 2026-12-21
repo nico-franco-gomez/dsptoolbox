@@ -55,10 +55,11 @@ class TestDistancesModule:
 
     def test_log_spectral_matches_closed_form(self):
         """The log spectral distance is
-        `sqrt(integral((10*log10(psd1/psd2))**2, f))` over the observed
-        frequency range, computed directly here from the same PSDs the
-        library obtains via its public `get_spectrum` API (energy-
-        normalized, as the library does when `energy_normalization=True`).
+        `sqrt(integral((10*log10(psd1/psd2))**2, f) / bandwidth)` over the
+        observed frequency range (both edges included), computed directly here
+        from the same PSDs the library obtains via its public `get_spectrum`
+        API (energy-normalized, as the library does when
+        `energy_normalization=True`).
 
         """
         from scipy.integrate import simpson
@@ -81,15 +82,18 @@ class TestDistancesModule:
 
         lo = np.argmin(np.abs(f - f_range_hz[0]))
         hi = np.argmin(np.abs(f - f_range_hz[1]))
-        f_sub = f[lo:hi]
+        f_sub = f[lo : hi + 1]
 
         expected = np.zeros(self.sig1.number_of_channels)
         for n in range(self.sig1.number_of_channels):
-            x = psd1[lo:hi, n].copy()
-            y = psd2[lo:hi, n].copy()
+            x = psd1[lo : hi + 1, n].copy()
+            y = psd2[lo : hi + 1, n].copy()
             x /= np.sum(x)
             y /= np.sum(y)
-            expected[n] = np.sqrt(simpson((10 * np.log10(x / y)) ** 2, x=f_sub))
+            bandwidth = f_sub[-1] - f_sub[0]
+            expected[n] = np.sqrt(
+                simpson((10 * np.log10(x / y)) ** 2, x=f_sub) / bandwidth
+            )
 
         result = dsp.distances.log_spectral(
             self.sig1,
@@ -100,6 +104,53 @@ class TestDistancesModule:
             spectrum_parameters=None,
         )
         np.testing.assert_allclose(result, expected, rtol=1e-10)
+
+    def test_log_spectral_known_values(self):
+        """A gain g gives |20*log10(g)| dB without energy normalization and
+        0 dB with it; identical signals give 0 dB; the result is independent
+        of the frequency resolution and of the bandwidth."""
+        noise = dsp.Signal(None, np.random.default_rng(1).standard_normal(48000), 48000)
+        half = dsp.Signal(None, 0.5 * noise.time_data, 48000)
+        for method in (dsp.SpectrumMethod.FFT, dsp.SpectrumMethod.WelchPeriodogram):
+            for f_range in ((20, 20000), (100, 1000), None):
+                d = dsp.distances.log_spectral(
+                    noise, half, method, f_range, energy_normalization=False
+                )
+                np.testing.assert_allclose(d, 20 * np.log10(2), rtol=1e-9)
+            d = dsp.distances.log_spectral(
+                noise, half, method, energy_normalization=True
+            )
+            np.testing.assert_allclose(d, 0, atol=1e-9)
+            d = dsp.distances.log_spectral(noise, noise, method)
+            np.testing.assert_allclose(d, 0, atol=1e-12)
+
+    def test_log_spectral_finite_with_empty_bins(self):
+        """Bins without energy give large but finite distances."""
+        x = np.zeros(4800)
+        x[0] = 1.0
+        impulse = dsp.Signal(None, x, 48000)
+        # two-tap average: exactly zero at the Nyquist frequency
+        silent_band = dsp.Signal(None, np.convolve(x, [0.5, 0.5])[: x.size], 48000)
+        d = dsp.distances.log_spectral(
+            impulse,
+            silent_band,
+            dsp.SpectrumMethod.FFT,
+            f_range_hz=None,
+            energy_normalization=False,
+        )
+        assert np.all(np.isfinite(d)) and d[0] > 10
+
+    def test_itakura_saito_known_values(self):
+        """For a gain g between the spectra, IS = g² - ln(g²) - 1."""
+        noise = dsp.Signal(None, np.random.default_rng(2).standard_normal(48000), 48000)
+        half = dsp.Signal(None, 0.5 * noise.time_data, 48000)
+        r = 4.0  # psd(noise) / psd(half)
+        d = dsp.distances.itakura_saito(
+            noise, half, dsp.SpectrumMethod.FFT, energy_normalization=False
+        )
+        np.testing.assert_allclose(d, r - np.log(r) - 1, rtol=1e-9)
+        d = dsp.distances.itakura_saito(noise, noise, dsp.SpectrumMethod.FFT)
+        np.testing.assert_allclose(d, 0, atol=1e-12)
 
     def test_itakura_saito(self):
         dsp.distances.itakura_saito(
@@ -141,11 +192,9 @@ class TestDistancesModule:
 
     def test_itakura_saito_matches_closed_form(self):
         """The Itakura-Saito measure is
-        `integral(psd1/psd2 - log10(psd1/psd2) - 1, f)`, recomputed here
-        directly from the same PSDs the library obtains via its public
-        `get_spectrum` API. Note the implementation uses `log10` (not the
-        natural log of the textbook/Wikipedia definition); this test
-        documents the implemented formula, not the literature one.
+        `integral(psd1/psd2 - ln(psd1/psd2) - 1, f) / bandwidth`, recomputed
+        here directly from the same PSDs the library obtains via its public
+        `get_spectrum` API.
 
         """
         from scipy.integrate import simpson
@@ -168,15 +217,17 @@ class TestDistancesModule:
 
         lo = np.argmin(np.abs(f - f_range_hz[0]))
         hi = np.argmin(np.abs(f - f_range_hz[1]))
-        f_sub = f[lo:hi]
+        f_sub = f[lo : hi + 1]
 
         expected = np.zeros(self.sig1.number_of_channels)
         for n in range(self.sig1.number_of_channels):
-            x = psd1[lo:hi, n].copy()
-            y = psd2[lo:hi, n].copy()
+            x = psd1[lo : hi + 1, n].copy()
+            y = psd2[lo : hi + 1, n].copy()
             x /= np.sum(x)
             y /= np.sum(y)
-            expected[n] = simpson(x / y - np.log10(x / y) - 1, x=f_sub)
+            expected[n] = simpson(x / y - np.log(x / y) - 1, x=f_sub) / (
+                f_sub[-1] - f_sub[0]
+            )
 
         result = dsp.distances.itakura_saito(
             self.sig1,

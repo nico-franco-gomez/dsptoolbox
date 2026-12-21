@@ -47,6 +47,13 @@ Added
 
 Bugfix
 ~~~~~~
+- `distances.log_spectral` integrated the squared level difference over
+  frequency without dividing by the bandwidth, so it returned the log
+  spectral distance multiplied by sqrt(bandwidth in Hz) (about 141 for the
+  default 20 Hz - 20 kHz). It now returns the RMS level difference in dB.
+  `distances.itakura_saito` is averaged over the band in the same way and
+  uses the natural logarithm of its definition. Both include the upper band
+  edge and floor bins without energy, so they no longer give `inf` or `nan`
 - `transforms.warp_filter` failed with a `TypeError` for every warping factor:
   the gain correction used the `WarpingFactor` instead of its numeric value
 - `realtime.ParallelFilter` creates its sections at instantiation: one per

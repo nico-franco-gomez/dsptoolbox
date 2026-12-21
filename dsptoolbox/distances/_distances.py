@@ -10,10 +10,28 @@ from ..helpers.gain_and_level import _rms
 from ..helpers.other import _compute_number_frames, _pad_trim
 
 
+def _band_mean(values: NDArray[np.float64], f: NDArray[np.float64]) -> float:
+    """Mean of `values` over the frequency band `f` (integral divided by the
+    bandwidth). A band of a single bin gives that bin's value."""
+    bandwidth = f[-1] - f[0]
+    if len(f) < 2 or bandwidth <= 0:
+        return float(np.mean(values))
+    return float(simpson(values, x=f) / bandwidth)
+
+
+def _floor_power(x: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Power spectrum with a floor at the smallest positive normal number, so
+    that bins without energy give large but finite distances."""
+    return np.maximum(x, np.finfo(np.float64).tiny)
+
+
 def _log_spectral_distance(
     x: NDArray[np.float64], y: NDArray[np.float64], f: NDArray[np.float64]
 ) -> float:
-    """Computes log spectral distance between two signals.
+    """Computes the log spectral distance in dB between two power spectra,
+    i.e., the RMS of their level difference over the observed band:
+
+        sqrt( 1/(f_max - f_min) * integral( (10*log10(x/y))**2 df ) )
 
     Parameters
     ----------
@@ -27,19 +45,21 @@ def _log_spectral_distance(
     Returns
     -------
     log_spec : float
-        Log spectral distance.
+        Log spectral distance in dB.
 
     """
     assert x.shape == y.shape, "Power spectra have different lengths"
-    integral = simpson((10 * np.log10(x / y)) ** 2, x=f)
-    log_spec = np.sqrt(integral)
-    return log_spec
+    diff_db = 10 * np.log10(_floor_power(x) / _floor_power(y))
+    return float(np.sqrt(_band_mean(diff_db**2, f)))
 
 
 def _itakura_saito_measure(
     x: NDArray[np.float64], y: NDArray[np.float64], f: NDArray[np.float64]
 ) -> float:
-    """Computes log spectral distance between two signals.
+    """Computes the Itakura-Saito divergence between two power spectra,
+    averaged over the observed band:
+
+        1/(f_max - f_min) * integral( x/y - ln(x/y) - 1 df )
 
     Parameters
     ----------
@@ -57,8 +77,8 @@ def _itakura_saito_measure(
 
     """
     assert x.shape == y.shape, "Power spectra have different lengths"
-    ism = simpson(x / y - np.log10(x / y) - 1, x=f)
-    return ism
+    ratio = _floor_power(x) / _floor_power(y)
+    return _band_mean(ratio - np.log(ratio) - 1, f)
 
 
 def _snr(s: NDArray[np.float64], n: NDArray[np.float64]) -> float | NDArray[np.float64]:
