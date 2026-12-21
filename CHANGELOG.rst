@@ -56,6 +56,11 @@ Added
 
 Bugfix
 ~~~~~~
+- `transfer_functions.compute_transfer_function` returned the square root of
+  the transfer function (gain and phase) and of the coherence for signals
+  with an amplitude spectrum scaling, such as the default ``FFTBackward``:
+  Welch's method took the square root of the auto- and cross-spectra. They
+  are now always computed as power spectra
 - `distances.log_spectral` integrated the squared level difference over
   frequency without dividing by the bandwidth, so it returned the log
   spectral distance multiplied by sqrt(bandwidth in Hz) (about 141 for the

@@ -7,6 +7,7 @@ import os
 from os.path import join
 
 import numpy as np
+import pytest
 
 import dsptoolbox as dsp
 
@@ -172,6 +173,48 @@ class TestTransferFunctionsModule:
         )
         # Coherence should have been saved alongside the transfer function
         h.plot_coherence()
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            dsp.transfer_functions.TransferFunctionType.H1,
+            dsp.transfer_functions.TransferFunctionType.H2,
+            dsp.transfer_functions.TransferFunctionType.H3,
+        ],
+    )
+    def test_compute_transfer_function_known_system(self, mode):
+        """Gain 0.5 and a delay of 3 samples: H = 0.5 exp(-j w 3). With the
+        default (amplitude) spectrum scaling the estimators returned the
+        square root of H."""
+        fs = 48000
+        x = np.random.default_rng(1).standard_normal(4 * fs)
+        y = 0.5 * np.r_[np.zeros(3), x[:-3]]
+        h = dsp.transfer_functions.compute_transfer_function(
+            dsp.Signal(None, y, fs), dsp.Signal(None, x, fs), 4096, mode
+        )
+        f = h.frequency_vector_hz
+        expected = 0.5 * np.exp(-2j * np.pi * f * 3 / fs)
+        sel = (f > 50) & (f < 20000)
+        np.testing.assert_allclose(h.spectral_data[sel, 0], expected[sel], atol=5e-3)
+        np.testing.assert_allclose(h.coherence[sel, 0], 1.0, atol=5e-3)
+
+    def test_compute_transfer_function_coherence_with_noise(self):
+        """Uncorrelated output noise of the same power as the response:
+        coherence 1/2 (it was its square root, ~0.71)."""
+        fs = 48000
+        rng = np.random.default_rng(2)
+        x = rng.standard_normal(20 * fs)
+        y = 0.5 * x + 0.5 * rng.standard_normal(x.size)
+        h = dsp.transfer_functions.compute_transfer_function(
+            dsp.Signal(None, y, fs),
+            dsp.Signal(None, x, fs),
+            1024,
+            dsp.transfer_functions.TransferFunctionType.H1,
+        )
+        assert np.mean(h.coherence[10:-10, 0]) == pytest.approx(0.5, abs=0.02)
+        assert np.mean(np.abs(h.spectral_data[10:-10, 0])) == pytest.approx(
+            0.5, abs=0.02
+        )
 
     def test_average_irs(self):
         h = dsp.transfer_functions.spectral_deconvolve(self.y_st, self.x)

@@ -41,6 +41,7 @@ from ..standard._standard_backend import (
 )
 from ..standard.enums import (
     MagnitudeNormalization,
+    SpectrumScaling,
     SpectrumType,
     Window,
     WindowType,
@@ -485,7 +486,12 @@ def compute_transfer_function(
         multichannel = True
 
     # Welch's method is applied with the input's parameters, but with the
-    # window length that the requested spectrum length asks for
+    # window length that the requested spectrum length asks for. The auto- and
+    # cross-spectra must be power spectra: an amplitude scaling (such as the
+    # default FFTBackward) takes their square root, which would turn the
+    # estimators into the square root of the transfer function and the
+    # coherence into its square root. Any power scaling works, since the
+    # scaling factors cancel in every ratio.
     parameters = input.spectrum_parameters
 
     def welch(
@@ -500,7 +506,7 @@ def compute_transfer_function(
             overlap_percent=parameters.overlap_percent,
             detrend=parameters.detrend,
             average=parameters.average,
-            scaling=parameters.scaling,
+            scaling=SpectrumScaling.PowerSpectrum,
         )
 
     coherence = np.zeros((window_length_samples // 2 + 1, output.number_of_channels))
