@@ -911,14 +911,24 @@ class Spectrum(MultichannelData):
             )
             new.frequency_vector_hz = linear_freqs
 
+        # The FFT-based convolution leaves round-off errors that can turn
+        # magnitudes of a large dynamic range slightly negative: clip them.
         if self.is_magnitude:
             new.spectral_data = fractional_octave_smoothing(
-                data, beta, octave_fraction, window_type.to_scipy_format()
+                data,
+                beta,
+                octave_fraction,
+                window_type.to_scipy_format(),
+                clip_values=True,
             )
             return new
 
         mag = fractional_octave_smoothing(
-            np.abs(data), beta, octave_fraction, window_type.to_scipy_format()
+            np.abs(data),
+            beta,
+            octave_fraction,
+            window_type.to_scipy_format(),
+            clip_values=True,
         )
         ph = fractional_octave_smoothing(
             np.unwrap(np.angle(data), axis=0),

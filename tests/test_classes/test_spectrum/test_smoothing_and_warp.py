@@ -49,6 +49,18 @@ class TestSpectrum:
         sp = self.get_spectrum_from_filter(np.linspace(500, 2000))
         sp = sp.apply_octave_smoothing(12.0)
 
+    def test_apply_octave_smoothing_large_dynamic_range(self):
+        """Round-off of the FFT convolution must not make magnitudes
+        negative (a ~300 dB step, as above the sweep of a measurement at
+        a high sampling rate)."""
+        f = np.linspace(0, 96000, 2**18 + 1)
+        power = np.where(f < 22000, 1.0, 1e-30)
+        for complex_data in (False, True):
+            data = power.astype(np.complex128) if complex_data else power
+            out = dsp.Spectrum(f, data[:, None]).apply_octave_smoothing(6)
+            assert np.all(np.abs(out.spectral_data) >= 0)
+            assert np.all(np.isfinite(out.spectral_data))
+
     def test_apply_octave_smoothing_flat_input_stays_flat(self):
         """A perfectly flat magnitude spectrum has no ripple for octave
         smoothing to remove, so it must come back (near) unchanged

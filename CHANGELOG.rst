@@ -54,6 +54,10 @@ Bugfix
   `distances.itakura_saito` is averaged over the band in the same way and
   uses the natural logarithm of its definition. Both include the upper band
   edge and floor bins without energy, so they no longer give `inf` or `nan`
+- `Spectrum.apply_octave_smoothing` clips the smoothed magnitudes at zero, as
+  `Signal` already did. Round-off of the FFT convolution made magnitude
+  spectra with a large dynamic range slightly negative, which raised an
+  `AssertionError` (e.g., for measurements at high sampling rates)
 - `transforms.warp_filter` failed with a `TypeError` for every warping factor:
   the gain correction used the `WarpingFactor` instead of its numeric value
 - `realtime.ParallelFilter` creates its sections at instantiation: one per
