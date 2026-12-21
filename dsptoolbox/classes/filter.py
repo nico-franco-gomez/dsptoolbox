@@ -44,6 +44,9 @@ from .impulse_response import ImpulseResponse
 from .plots import _zp_plot
 from .signal import Signal
 
+_UNIT_CIRCLE_TOL = 1e-12
+"""Poles and zeros closer than this to the unit circle count as on it."""
+
 
 class Filter:
     """Class for creating and storing linear digital filters with all their
@@ -467,6 +470,136 @@ class Filter:
 
         """
         return not self.is_iir
+
+    @property
+    def is_stable(self) -> bool:
+        """Check if the filter is stable, i.e., all its poles lie strictly
+        inside the unit circle. FIR filters are always stable.
+
+        Returns
+        -------
+        bool
+            True if every pole has a magnitude below `1 - 1e-12`.
+
+        Notes
+        -----
+        - Poles are taken from the zpk representation when available, from
+          each second-order section otherwise (more accurate than the roots
+          of the expanded denominator), or from the ba coefficients.
+        - Poles on the unit circle (marginally stable filters such as
+          integrators or undamped resonators) count as unstable.
+
+        """
+        if self.is_fir:
+            return True
+        return bool(np.all(np.abs(self.__roots(poles=True)) < 1.0 - _UNIT_CIRCLE_TOL))
+
+    @property
+    def is_minimum_phase(self) -> bool:
+        """Check if the filter is minimum phase, i.e., all its zeros lie
+        strictly inside the unit circle.
+
+        Returns
+        -------
+        bool
+            True if every zero has a magnitude below `1 - 1e-12`.
+
+        Notes
+        -----
+        - Zeros on the unit circle (e.g., at DC for a high-pass or at Nyquist
+          for many low-pass designs) do not count as inside: such filters
+          have no stable inverse.
+        - Only the zeros are checked. A causal minimum-phase system is also
+          stable; use `is_stable` for the poles. When both are True, the
+          inverse filter (`get_inverse()`) is stable as well.
+        - For long FIR filters the zeros are the roots of a high-order
+          polynomial, which is slow and numerically sensitive.
+
+        """
+        return bool(np.all(np.abs(self.__roots(poles=False)) < 1.0 - _UNIT_CIRCLE_TOL))
+
+    def __roots(self, poles: bool) -> NDArray[np.complex128]:
+        """Poles or zeros of the filter (in the z-plane)."""
+        if self.has_zpk:
+            return np.atleast_1d(
+                np.asarray(self.zpk[1 if poles else 0], dtype=np.complex128)
+            )
+        if self.has_sos:
+            out = []
+            for section in self.sos:
+                coeff = section[3:] if poles else section[:3]
+                coeff = np.trim_zeros(np.asarray(coeff), "b")
+                if len(coeff) > 1:
+                    out.append(np.roots(coeff))
+            return np.concatenate(out) if out else np.zeros(0, dtype=np.complex128)
+        coeff = self.ba[1] if poles else self.ba[0]
+        coeff = np.trim_zeros(np.trim_zeros(np.asarray(coeff), "f"), "b")
+        if len(coeff) > 500:
+            warn(
+                "Finding the roots of a polynomial of order above 500 might take a "
+                + "long time and be numerically inaccurate",
+                stacklevel=3,
+            )
+        return np.roots(coeff) if len(coeff) > 1 else np.zeros(0, dtype=np.complex128)
+
+    def get_inverse(self) -> "Filter":
+        """Return the inverse filter `1 / H(z)` (numerator and denominator
+        swapped).
+
+        The representation of the filter is kept: zpk (zeros and poles
+        swapped, gain inverted), second-order sections (each section
+        inverted and normalized) or ba (b and a swapped and normalized).
+
+        Returns
+        -------
+        `Filter`
+            Inverse filter.
+
+        Raises
+        ------
+        ValueError
+            If the inverse is not causal: the leading numerator coefficient
+            (of the filter or of any second-order section) is zero, or the
+            gain is zero.
+
+        Notes
+        -----
+        - The inverse is stable only if the filter is minimum phase (see
+          `is_minimum_phase`). A warning is raised otherwise.
+        - For zpk filters with different numbers of zeros and poles, the
+          second-order sections are padded with zeros or poles at the
+          origin (`scipy.signal.zpk2sos`), i.e., the inverse might be
+          delayed in order to stay causal.
+        - An FIR filter becomes an all-pole IIR filter, and vice versa.
+
+        """
+        if not self.is_minimum_phase:
+            warn(
+                "The filter is not minimum phase: its inverse is not stable",
+                stacklevel=2,
+            )
+        fs = self.sampling_rate_hz
+        if self.has_zpk:
+            z, p, k = self.zpk
+            if k == 0:
+                raise ValueError("A filter with zero gain cannot be inverted")
+            inverse = Filter.from_zpk(np.atleast_1d(p), np.atleast_1d(z), 1 / k, fs)
+        elif self.has_sos:
+            sos = np.array(self.sos, copy=True)
+            if np.any(sos[:, 0] == 0):
+                raise ValueError(
+                    "A second-order section has b0 = 0: the inverse is not causal"
+                )
+            inverted = np.hstack([sos[:, 3:], sos[:, :3]])
+            inverted /= inverted[:, 3:4]
+            inverse = Filter.from_sos(inverted, fs)
+        else:
+            b, a = self.ba
+            if b[0] == 0:
+                raise ValueError("b[0] = 0: the inverse filter is not causal")
+            inverse = Filter.from_ba(a / b[0], b / b[0], fs)
+        inverse.warning_if_complex = self.warning_if_complex
+        return inverse
 
     @property
     def ba(self) -> list[NDArray[np.float64 | np.complex128]]:

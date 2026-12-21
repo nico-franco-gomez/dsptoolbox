@@ -412,3 +412,70 @@ class TestFilterClass:
             continuation = f.filter_signal(second, activate_zi=True).time_data
             assert len(f.zi) == 3
             np.testing.assert_allclose(continuation, reference[1000:], atol=1e-8)
+
+
+class TestFilterStabilityMinimumPhaseInverse:
+    fs = 48000
+
+    def test_stable_and_minimum_phase(self):
+        # FIR: always stable; minimum phase only with zeros inside
+        assert dsp.Filter.from_ba([1.0, 0.5], [1.0], self.fs).is_stable
+        assert dsp.Filter.from_ba([1.0, 0.5], [1.0], self.fs).is_minimum_phase
+        assert not dsp.Filter.from_ba([0.5, 1.0], [1.0], self.fs).is_minimum_phase
+        # Pole outside / on the unit circle
+        assert not dsp.Filter.from_ba([1.0], [1.0, -1.5], self.fs).is_stable
+        assert not dsp.Filter.from_ba([1.0], [1.0, -1.0], self.fs).is_stable
+        assert dsp.Filter.from_ba([1.0], [1.0, -0.999], self.fs).is_stable
+        # Same answers for every representation
+        z, p, k = [0.5, -0.3 + 0.2j, -0.3 - 0.2j], [0.9, 0.2j, -0.2j], 2.0
+        for f in (
+            dsp.Filter.from_zpk(np.array(z), np.array(p), k, self.fs),
+            dsp.Filter.from_sos(sig.zpk2sos(z, p, k), self.fs),
+            dsp.Filter.from_ba(*sig.zpk2tf(z, p, k), self.fs),
+        ):
+            assert f.is_stable and f.is_minimum_phase
+        # Butterworth high-pass: zeros on the unit circle at DC
+        hp = dsp.Filter.from_sos(
+            sig.butter(4, 100, "highpass", fs=self.fs, output="sos"), self.fs
+        )
+        assert hp.is_stable
+        assert not hp.is_minimum_phase
+        assert dsp.filterbanks.pinking_filter(1000, self.fs).is_minimum_phase
+
+    @pytest.mark.parametrize("kind", ["ba", "sos", "zpk"])
+    def test_inverse(self, kind):
+        z, p, k = np.array([0.5, -0.6]), np.array([0.9, -0.2]), 0.7
+        f = {
+            "ba": lambda: dsp.Filter.from_ba(*sig.zpk2tf(z, p, k), self.fs),
+            "sos": lambda: dsp.Filter.from_sos(sig.zpk2sos(z, p, k), self.fs),
+            "zpk": lambda: dsp.Filter.from_zpk(z, p, k, self.fs),
+        }[kind]()
+        inv = f.get_inverse()
+        assert inv.is_stable and inv.is_minimum_phase
+        assert inv.has_sos == f.has_sos and inv.has_zpk == f.has_zpk
+        x = np.random.default_rng(0).standard_normal(2048)
+        y = f.filter_signal(dsp.Signal(None, x, self.fs)).time_data[:, 0]
+        back = inv.filter_signal(dsp.Signal(None, y, self.fs)).time_data[:, 0]
+        np.testing.assert_allclose(back, x, atol=1e-9)
+
+    def test_inverse_fir_and_errors(self):
+        f = dsp.Filter.from_ba([2.0, 1.0], [1.0], self.fs)
+        inv = f.get_inverse()
+        assert inv.is_iir
+        np.testing.assert_allclose(inv.ba[0], [0.5])
+        np.testing.assert_allclose(inv.ba[1], [1.0, 0.5])
+        with pytest.warns(UserWarning, match="not minimum phase"):
+            assert (
+                not dsp.Filter.from_ba([0.5, 1.0], [1.0], self.fs)
+                .get_inverse()
+                .is_stable
+            )
+        with pytest.raises(ValueError, match="causal"):  # pure delay: no finite zeros
+            dsp.Filter.from_ba([0.0, 1.0], [1.0], self.fs).get_inverse()
+
+    def test_inverse_pinking_is_flat(self):
+        pinking = dsp.filterbanks.pinking_filter(1000, self.fs)
+        f = np.geomspace(20, 20000, 30)
+        _, h = sig.sosfreqz(pinking.sos, f, fs=self.fs)
+        _, hi = sig.sosfreqz(pinking.get_inverse().sos, f, fs=self.fs)
+        np.testing.assert_allclose(np.abs(h * hi), 1.0, rtol=1e-9)

@@ -513,3 +513,44 @@ class TestTimeVectorSpacing:
         crossings = np.where(np.diff(np.signbit(td)))[0]
         final_period_samples = np.diff(crossings)[-1] * 2
         np.testing.assert_allclose(fs / final_period_samples, range_hz[1], rtol=2e-3)
+
+
+@pytest.mark.parametrize(
+    "name,slope_db_per_octave",
+    [
+        ("white_noise", 0.0),
+        ("pink_noise", -3.0),
+        ("red_noise", -6.0),
+        ("blue_noise", 3.0),
+    ],
+)
+def test_coloured_noise(name, slope_db_per_octave):
+    fs = 48000
+    gen = getattr(dsp.generators, name)
+    n = gen(20.0, fs, rms_dbfs=-30.0, number_of_channels=2, rng=1)
+    x = n.time_data
+    assert x.shape == (20 * fs, 2)
+    np.testing.assert_allclose(20 * np.log10(np.sqrt(np.mean(x**2, axis=0))), -30.0)
+    assert not np.allclose(x[:, 0], x[:, 1])  # independent channels
+    # Slope of the power spectral density between 100 Hz and 10 kHz
+    from scipy.signal import welch
+
+    f, pxx = welch(x[:, 0], fs, nperseg=1 << 14)
+    sel = (f > 100) & (f < 10000)
+    slope = np.polyfit(np.log2(f[sel]), 10 * np.log10(pxx[sel]), 1)[0]
+    assert slope == pytest.approx(slope_db_per_octave, abs=0.3)
+    # Stationary from the start: no start-up transient of the filters
+    q = len(x) // 8
+    first, rest = np.std(x[:q, 0]), np.std(x[q:, 0])
+    assert first == pytest.approx(rest, rel=0.15 if name != "red_noise" else 0.3)
+    # Reproducible
+    np.testing.assert_array_equal(x, gen(20.0, fs, -30.0, 2, rng=1).time_data)
+
+
+def test_coloured_noise_fade_and_clipping_warning():
+    n = dsp.generators.pink_noise(
+        1.0, 48000, -20.0, fade=dsp.FadeType.Linear, fade_length_seconds=0.1, rng=3
+    )
+    assert abs(n.time_data[0, 0]) < 1e-12 and abs(n.time_data[-1, 0]) < 0.05
+    with pytest.warns(UserWarning, match="full scale"):
+        dsp.generators.white_noise(1.0, 48000, rms_dbfs=0.0, rng=2)

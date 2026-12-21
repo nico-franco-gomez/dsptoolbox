@@ -12,6 +12,15 @@ Unreleased
 ----------
 Added
 ~~~~~
+- `Filter.is_stable` (all poles inside the unit circle) and
+  `Filter.is_minimum_phase` (all zeros inside the unit circle). The roots are
+  taken from the zpk representation, per second-order section, or from ba
+- `Filter.get_inverse()` returns `1 / H(z)` in the filter's own
+  representation (zpk, sos or ba) and warns when the inverse is unstable
+- `generators.white_noise`, `pink_noise`, `red_noise` and `blue_noise`:
+  Gaussian white noise filtered with `filterbanks.pinking_filter` (twice for
+  red noise, its inverse for blue noise), set by its RMS level. The filters'
+  start-up transients are discarded
 - Modal analysis in ``room_acoustics``: `identify_modes` finds the modes of a
   multi-input, multi-output FRF matrix with the estimators `CMIF`,
   `MatrixPencil`, `LSCF` (PolyMAX for several inputs) or `AutoRegressive`. The
