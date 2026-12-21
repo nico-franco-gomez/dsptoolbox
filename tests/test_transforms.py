@@ -700,3 +700,44 @@ class TestTransformsModule:
         ):
             assert forward.get_factor(fs) == -inverse.get_factor(fs)
             assert abs(forward.get_factor(fs)) < 1.0
+
+
+@pytest.mark.parametrize("n,delay", [(4096, 0), (4096, 37), (4097, 37), (2001, 500)])
+def test_complex_cepstrum_of_a_reflection(n, delay):
+    """x = δ(n - d) + a·δ(n - d - m): with the delay removed, the complex
+    cepstrum has a·(-1)^(k+1)·a^(k-1)/k at k·m. The unwrapped phase makes it
+    correct for any delay (the principal-value log was not), and the signal
+    is recovered exactly, also after liftering the reflection away."""
+    fs, m, a = 48_000, 96, 0.5
+    x = np.zeros(n)
+    x[delay] = 1.0
+    x[delay + m] = a
+    s = dsp.Signal(None, x, fs)
+    c, d = dsp.transforms.cepstrum(s, True, remove_delay=True)
+    assert d.tolist() == [delay]
+    np.testing.assert_allclose(
+        c[[m, 2 * m, 3 * m], 0].real, [a, -(a**2) / 2, a**3 / 3], atol=1e-6
+    )
+    back = dsp.transforms.from_complex_cepstrum(c, fs, d).time_data[:, 0]
+    np.testing.assert_allclose(back, x, atol=1e-10)
+    # without removing the delay it is still invertible
+    c2 = dsp.transforms.cepstrum(s, True)
+    np.testing.assert_allclose(
+        dsp.transforms.from_complex_cepstrum(c2, fs).time_data[:, 0], x, atol=1e-10
+    )
+    # liftering the reflection (all its rahmonics) removes it
+    lift = c.copy()
+    for k in range(1, (n // 2) // m):
+        lift[k * m - 1 : k * m + 2] = 0
+    y = dsp.transforms.from_complex_cepstrum(lift, fs, d).time_data[:, 0]
+    assert np.argmax(np.abs(y)) == delay and abs(y[delay + m]) < 1e-3
+
+
+def test_complex_cepstrum_noise_round_trip():
+    rng = np.random.default_rng(0)
+    for n in (2000, 2001):
+        x = rng.standard_normal((n, 2))
+        s = dsp.Signal(None, x, 48_000)
+        c, d = dsp.transforms.cepstrum(s, True, remove_delay=True)
+        back = dsp.transforms.from_complex_cepstrum(c, 48_000, d).time_data
+        np.testing.assert_allclose(back, x, atol=1e-9)

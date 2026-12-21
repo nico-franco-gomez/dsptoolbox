@@ -12,6 +12,10 @@ Unreleased
 ----------
 Added
 ~~~~~
+- `transforms.cepstrum(..., remove_delay=True)` removes the linear phase of
+  an integer delay before the complex cepstrum and returns the delays;
+  `from_complex_cepstrum(..., delay_samples=...)` applies them again (as
+  MATLAB's `cceps`/`icceps`)
 - `Filter.is_stable` (all poles inside the unit circle) and
   `Filter.is_minimum_phase` (all zeros inside the unit circle). The roots are
   taken from the zpk representation, per second-order section, or from ba
@@ -56,6 +60,10 @@ Added
 
 Bugfix
 ~~~~~~
+- `transforms.cepstrum` computed the complex cepstrum from the principal
+  value of the phase, which is wrong whenever the phase wraps (any delay,
+  most measured responses). It now uses the unwrapped phase and a two-sided
+  spectrum, so that `from_complex_cepstrum` inverts it exactly
 - `transfer_functions.trim_ir` failed with ``ValueError: cannot convert float
   NaN to integer`` for impulse responses shorter than about 20 ms after the
   impulse (the noise floor came from an empty tail). Such IRs are now only
