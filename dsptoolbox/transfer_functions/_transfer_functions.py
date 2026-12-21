@@ -326,6 +326,15 @@ def _trim_ir(
     # trimming
 
     window_lengths = (np.array([10, 30, 50, 70, 90]) * 1e-3 * fs_hz + 0.5).astype(int)
+    # A decay can only be checked with at least two windows after the impulse
+    window_lengths = window_lengths[len(envelope) >= 2 * window_lengths]
+    if len(window_lengths) == 0:
+        warn(
+            "The impulse response is too short (below 20 ms after the impulse) for "
+            + "finding its end: it is only trimmed at the beginning",
+            stacklevel=2,
+        )
+        return start_index, len(time_data), impulse_index
     end = np.zeros(len(window_lengths))
     x = np.arange(len(envelope))
     corr_coeff = np.zeros(len(window_lengths))
@@ -371,10 +380,16 @@ def _trim_ir(
         end_point = int(np.mean(np.hstack([np.ones(5) * len(envelope), end])))
 
     stop = end_point + start_index + impulse_index
-    if safety_distance_to_noise_floor_db != 0.0:
+    # The noise floor needs some noise after the end (at least the shortest
+    # window) and must be finite (digital silence has no floor in dB)
+    tail = time_data[stop:]
+    noise_floor_db = (
+        float(to_db(np.var(tail), False)) if len(tail) >= window_lengths[0] else np.nan
+    )
+    if safety_distance_to_noise_floor_db != 0.0 and np.isfinite(noise_floor_db):
         end_point = __find_index_above_noise_floor(
             envelope[:end_point],
-            float(to_db(np.var(time_data[stop:]), False)),
+            noise_floor_db,
             np.abs(safety_distance_to_noise_floor_db),
         )
         stop = end_point + start_index + impulse_index
@@ -399,7 +414,7 @@ def __find_index_above_noise_floor(
         .coef
     )
 
-    if polynomial[1] >= 0.0:
+    if not np.all(np.isfinite(polynomial)) or polynomial[1] >= 0.0:
         return len(envelope)
 
     new_stop_index = int(

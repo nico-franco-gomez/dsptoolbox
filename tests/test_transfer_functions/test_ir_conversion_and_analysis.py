@@ -165,3 +165,34 @@ class TestTransferFunctionsModule:
         peak = np.argmax(np.abs(trimmed.time_data[:, 0]))
         assert peak == delay_samples - start
         np.testing.assert_allclose(trimmed.time_data[peak, 0], 1.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("length", [51, 200, 480, 900])
+def test_trim_ir_short_ir_does_not_fail(length):
+    """IRs shorter than two of the shortest decay-check windows (20 ms after
+    the impulse) used to fail with a NaN noise floor (`int(nan)`). They are
+    only trimmed at the beginning, with a warning."""
+    fs = 48_000
+    x = np.zeros(length)
+    x[10] = 1.0
+    x[11:] = 0.3 * np.exp(-np.arange(length - 11) / 20)
+    with pytest.warns(UserWarning, match="too short"):
+        trimmed, start, stop = dsp.transfer_functions.trim_ir(
+            dsp.ImpulseResponse(None, x, fs), channel=0, start_offset_s=1e-4
+        )
+    assert stop == length and 0 <= start <= 10
+    assert trimmed.time_data.shape[0] == stop - start
+
+
+def test_trim_ir_digital_silence_after_decay():
+    """A decay followed by digital silence (no noise floor in dB) must not
+    fail and must keep the whole decay."""
+    fs = 48_000
+    n = fs // 2
+    rng = np.random.default_rng(0)
+    decay = rng.standard_normal(n // 2) * np.exp(-np.arange(n // 2) / (0.03 * fs))
+    x = np.r_[np.zeros(100), decay, np.zeros(n - n // 2 - 100)]
+    _, start, stop = dsp.transfer_functions.trim_ir(
+        dsp.ImpulseResponse(None, x, fs), channel=0, start_offset_s=1e-3
+    )
+    assert start < 100 + np.argmax(np.abs(decay)) < stop <= n

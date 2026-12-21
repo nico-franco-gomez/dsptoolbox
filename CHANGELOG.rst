@@ -56,6 +56,11 @@ Added
 
 Bugfix
 ~~~~~~
+- `transfer_functions.trim_ir` failed with ``ValueError: cannot convert float
+  NaN to integer`` for impulse responses shorter than about 20 ms after the
+  impulse (the noise floor came from an empty tail). Such IRs are now only
+  trimmed at the beginning, with a warning; the safety distance to the noise
+  floor is skipped without enough noise after the end or for digital silence
 - `transfer_functions.compute_transfer_function` returned the square root of
   the transfer function (gain and phase) and of the coherence for signals
   with an amplitude spectrum scaling, such as the default ``FFTBackward``:
