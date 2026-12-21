@@ -152,6 +152,9 @@ def _fade(
             # The constant 50 could be an extra parameter for the user...
             fade = np.log10(np.linspace(1, 50 * 10**0.5, l_samples))
             fade /= fade[-1]
+        case FadeType.RaisedCosine:
+            # Half Hann window: zero slope at both ends
+            fade = 0.5 - 0.5 * np.cos(np.pi * np.linspace(0, 1, l_samples))
         case _:
             raise ValueError("No valid fade")
 

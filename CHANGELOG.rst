@@ -12,6 +12,8 @@ Unreleased
 ----------
 Added
 ~~~~~
+- `FadeType.RaisedCosine`: half of a Hann window (zero slope at both ends)
+  for the fades of signals and generators
 - `transforms.cepstrum(..., remove_delay=True)` removes the linear phase of
   an integer delay before the complex cepstrum and returns the delays;
   `from_complex_cepstrum(..., delay_samples=...)` applies them again (as

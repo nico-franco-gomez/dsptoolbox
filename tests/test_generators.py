@@ -554,3 +554,25 @@ def test_coloured_noise_fade_and_clipping_warning():
     assert abs(n.time_data[0, 0]) < 1e-12 and abs(n.time_data[-1, 0]) < 0.05
     with pytest.warns(UserWarning, match="full scale"):
         dsp.generators.white_noise(1.0, 48000, rms_dbfs=0.0, rng=2)
+
+
+def test_raised_cosine_fade():
+    """Half Hann window: 0 → 1 with zero slope at both ends, mirrored at the
+    end, exactly 0.5 halfway."""
+    fs = 1000
+    s = dsp.Signal(None, np.ones(1000), fs)
+    f = s.fade(dsp.FadeType.RaisedCosine, 0.101).time_data[:, 0]
+    n = 101
+    np.testing.assert_allclose(f[:n], 0.5 - 0.5 * np.cos(np.pi * np.linspace(0, 1, n)))
+    np.testing.assert_allclose(f[-n:], f[:n][::-1])
+    assert f[0] == 0.0 and f[n // 2] == pytest.approx(0.5) and np.all(f[n:-n] == 1.0)
+    assert abs(f[1] - f[0]) < abs(f[n // 2 + 1] - f[n // 2]) / 50  # flat start
+    # also available to the generators
+    c = dsp.generators.chirp(
+        fs * 48,
+        dsp.generators.ChirpType.Logarithmic,
+        (20, 2000),
+        1.0,
+        fade=dsp.FadeType.RaisedCosine,
+    )
+    assert c.time_data[0, 0] == 0.0
