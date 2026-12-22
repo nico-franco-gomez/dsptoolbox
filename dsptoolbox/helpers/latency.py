@@ -3,13 +3,13 @@ from warnings import warn
 import numpy as np
 from numpy.typing import NDArray
 from scipy.signal import correlate, hilbert
-from scipy.stats import pearsonr
 
 from ..standard.enums import (
     IrLatencyRemoval,
     IrLatencyRemovalType,
     ParametrizedIrLatencyRemoval,
 )
+from .other import _pearson_r
 from .spectrum_utilities import _wrap_phase
 
 
@@ -329,5 +329,5 @@ def _get_correlation_of_latencies(
 
         delayed = delayed[:length_to_check]
         undelayed = undelayed[:length_to_check]
-        correlations[ch] = pearsonr(delayed, undelayed)[0]
+        correlations[ch] = _pearson_r(delayed, undelayed)
     return correlations

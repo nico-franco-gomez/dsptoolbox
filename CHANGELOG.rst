@@ -110,7 +110,8 @@ Misc
   fast, the other modes, `room_acoustics.descriptors` and
   `transfer_functions.trim_ir` by 10 to 20 %: correlation coefficients are
   computed without the unused p-value and, for the adaptive range, with
-  running sums. Results are the same
+  running sums. Results are the same. The correlation coefficients of
+  `latency` are computed in the same way
 
 Removed
 ~~~~~~~
