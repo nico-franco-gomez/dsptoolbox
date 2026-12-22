@@ -817,3 +817,17 @@ class TestPearsonHelpers:
         with pytest.raises(ValueError):
             _pearson_r_growing(x, x, np.array([1, 4]))
         assert np.isnan(_pearson_r(x, np.ones(5)))
+
+    def test_fit_line_same_as_polyfit(self):
+        from scipy.stats import pearsonr
+
+        from dsptoolbox.helpers.other import _fit_line
+
+        for start, n in ((0.0, 2), (0.0, 5000), (5.0, 5000)):
+            x = start + np.arange(n) / 48e3
+            y = 3.0 - 60.0 * x + _rng.normal(0, 0.5, n)
+            slope, intercept, r = _fit_line(x, y)
+            np.testing.assert_allclose([slope, intercept], np.polyfit(x, y, 1))
+            np.testing.assert_allclose(r, pearsonr(x, y)[0])
+        with pytest.raises(ValueError):
+            _fit_line(x[:1], x[:1])

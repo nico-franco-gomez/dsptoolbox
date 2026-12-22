@@ -49,6 +49,37 @@ def _pearson_r(x: NDArray[np.float64], y: NDArray[np.float64]) -> float:
     return float(np.clip(r, -1.0, 1.0))
 
 
+def _fit_line(
+    x: NDArray[np.float64], y: NDArray[np.float64]
+) -> tuple[float, float, float]:
+    """Least-squares fit of a straight line to two vectors. The same as
+    `np.polyfit(x, y, 1)`, but from direct sums and with the correlation
+    coefficient of `_pearson_r`.
+
+    Returns
+    -------
+    slope : float
+    intercept : float
+    r : float
+        Pearson correlation coefficient of x and y.
+
+    """
+    if len(x) != len(y) or len(x) < 2:
+        raise ValueError("x and y must have the same length of at least 2")
+    mean_x, mean_y = np.mean(x), np.mean(y)
+    x = x - mean_x
+    y = y - mean_y
+    s_xx, s_xy = np.dot(x, x), np.dot(x, y)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        slope = s_xy / s_xx
+        r = s_xy / np.sqrt(s_xx * np.dot(y, y))
+    return (
+        float(slope),
+        float(mean_y - slope * mean_x),
+        float(np.clip(r, -1.0, 1.0)),
+    )
+
+
 def _pearson_r_growing(
     x: NDArray[np.float64], y: NDArray[np.float64], lengths: NDArray[np.int_]
 ) -> NDArray[np.float64]:

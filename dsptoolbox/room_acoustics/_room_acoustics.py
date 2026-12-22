@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..helpers.gain_and_level import from_db, to_db
-from ..helpers.other import _pearson_r, _pearson_r_growing
+from ..helpers.other import _fit_line, _pearson_r_growing
 from ..plots import general_plot
 from ..tools import time_smoothing
 from ..transfer_functions._transfer_functions import _trim_ir
@@ -1238,10 +1238,9 @@ def _get_polynomial_coeffs_from_edc(
     i1 = L - np.searchsorted(edc_inverted, start_value)
     i2 = L - np.searchsorted(edc_inverted, end_value)
 
-    coeff = np.polyfit(time_vector[i1:i2], edc[i1:i2], 1)
-    r_coefficient = _pearson_r(time_vector[i1:i2], edc[i1:i2])
+    slope, intercept, r_coefficient = _fit_line(time_vector[i1:i2], edc[i1:i2])
 
-    return coeff, r_coefficient
+    return np.array([slope, intercept]), r_coefficient
 
 
 def _compute_energy_decay_curve(
@@ -1294,7 +1293,8 @@ def _compute_energy_decay_curve(
     signal_db = to_db(time_smoothing(signal_power, fs_hz, 20e-3), False)
     start_index_int = np.where(dynamic_range_db + np.min(signal_db) > signal_db)[0][0]
     time_vector = np.arange(len(signal_power), dtype=np.float64) / fs_hz
-    p = np.polyfit(time_vector[start_index_int:], signal_db[start_index_int:], 1)
+    start_index_int = min(start_index_int, len(signal_db) - 2)
+    p = _fit_line(time_vector[start_index_int:], signal_db[start_index_int:])
     avoid_corrections = p[1] >= 0.0  # Check if slope makes sense
 
     # Lundeby's compensation energy

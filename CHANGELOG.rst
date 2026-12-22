@@ -112,6 +112,10 @@ Misc
   computed without the unused p-value and, for the adaptive range, with
   running sums. Results are the same. The correlation coefficients of
   `latency` are computed in the same way
+- Straight lines are fitted from direct sums instead of with `np.polyfit`.
+  This makes `room_acoustics.reverb_time` faster by a further factor of about
+  1.7, `room_acoustics.descriptors` and `transfer_functions.trim_ir` by 1.2 to
+  1.4. Results are the same
 
 Removed
 ~~~~~~~

@@ -11,6 +11,7 @@ from scipy.signal import get_window, hilbert
 
 from ..helpers.gain_and_level import to_db
 from ..helpers.other import (
+    _fit_line,
     _pad_trim,
     _pearson_r,
     find_nearest_points_index_in_vector,
@@ -407,22 +408,13 @@ def __find_index_above_noise_floor(
 ) -> int:
     """Get a safety distance from the noise floor using a polynomial fit of
     the IR power density in dB."""
-    polynomial = (
-        np.polynomial.Polynomial.fit(
-            np.arange(len(envelope)),
-            envelope,
-            1,
-        )
-        .convert()
-        .coef
-    )
+    slope, intercept, _ = _fit_line(np.arange(len(envelope)), envelope)
 
-    if not np.all(np.isfinite(polynomial)) or polynomial[1] >= 0.0:
+    if not np.isfinite(slope) or not np.isfinite(intercept) or slope >= 0.0:
         return len(envelope)
 
     new_stop_index = int(
-        ((noise_floor_db + distance_to_noise_floor_db) - polynomial[0]) / polynomial[1]
-        + 0.5
+        ((noise_floor_db + distance_to_noise_floor_db) - intercept) / slope + 0.5
     )
 
     min_retain_length_percentage = 75.0
