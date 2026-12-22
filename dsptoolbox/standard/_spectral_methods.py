@@ -4,6 +4,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.signal import check_COLA, windows
 
+from ..helpers.other import _pad_trim
 from ..standard._framed_signal_representation import _get_framed_signal
 from ..standard.enums import SpectrumAverageMethod, SpectrumScaling, WindowType
 
@@ -103,9 +104,16 @@ def _welch(
             stacklevel=2,
         )
 
-    x_frames = _get_framed_signal(x, window_length_samples, step)
+    # Only complete frames: one that is filled up with zeros ends abruptly within
+    # the window, which spreads its energy over all frequencies and lowers the
+    # average level. A signal shorter than the window gives a single, padded frame
+    if x.shape[0] < window_length_samples:
+        x = _pad_trim(x, window_length_samples)
+        if not autospectrum:
+            y = _pad_trim(y, window_length_samples)
+    x_frames = _get_framed_signal(x, window_length_samples, step, False)
     if not autospectrum:
-        y_frames = _get_framed_signal(y, window_length_samples, step)
+        y_frames = _get_framed_signal(y, window_length_samples, step, False)
 
     # Window
     x_frames *= window[:, np.newaxis, np.newaxis]

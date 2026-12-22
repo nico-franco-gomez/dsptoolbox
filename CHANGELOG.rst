@@ -102,6 +102,13 @@ Bugfix
 - `transfer_functions.trim_ir` could return an end after the last sample for
   impulse responses that stop before their decay is over. With automatic
   trimming, `room_acoustics.reverb_time` then failed with an `IndexError`
+- Welch's method (spectra, cross-spectral matrix and
+  `transfer_functions.compute_transfer_function`) no longer averages a last
+  frame that is filled up with zeros. It lowered the level (by 0.25 dB with 8
+  frames), and its edge spread sines over all frequencies, with a coherence that
+  was much too high
+- `lufs_integrated` left out the last block if the signal ended with it, and
+  returned `NaN` for a signal of exactly one block (400 ms)
 - `realtime.ParallelFilter` creates its sections at instantiation: one per
   complex pole in the given order, followed by the real poles in pairs.
   `set_coefficients` follows this order (before, the order of `zpk2sos`) and

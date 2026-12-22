@@ -89,6 +89,18 @@ class TestStandardModule:
         rms_vals = dsp.rms(self.audio_multi, in_dbfs=False)
         assert np.isclose(np.sqrt(np.mean(td**2)), rms_vals[0])
 
+    def test_lufs_integrated_counts_the_last_block(self):
+        fs = 48000
+        t = np.arange(int(0.4 * fs)) / fs  # exactly one block
+        s = dsp.Signal(None, np.sin(2 * np.pi * 997 * t), fs)
+        np.testing.assert_allclose(dsp.lufs_integrated(s), -3.01, atol=0.1)
+
+        # only the last block is loud
+        quiet = np.zeros(int(0.7 * fs))
+        quiet[-int(0.1 * fs) :] = 0.5 * np.sin(2 * np.pi * 997 * t[: int(0.1 * fs)])
+        level = dsp.lufs_integrated(dsp.Signal(None, quiet, fs))
+        np.testing.assert_allclose(level, -3.01 - 6.02 - 6.02, atol=0.2)
+
     def test_lufs_integrated(self):
         dsp.lufs_integrated(self.audio_multi)
         n = dsp.generators.oscillator(
@@ -97,6 +109,7 @@ class TestStandardModule:
             length_seconds=2.0,
             peak_level_dbfs=0.0,
             number_of_channels=1,
+            fade=dsp.FadeType.NoFade,  # it would lower the level of the last block
         )
         np.testing.assert_allclose(dsp.lufs_integrated(n), -3.01, atol=0.07)
 

@@ -291,7 +291,7 @@ def _compute_number_frames(
         padding_samples = window_length - int(signal_length % step)
     else:
         padding_samples = 0
-        n_frames = int(np.ceil((signal_length - window_length) / step))
+        n_frames = max(0, (signal_length - window_length) // step + 1)
     return n_frames, padding_samples
 
 
