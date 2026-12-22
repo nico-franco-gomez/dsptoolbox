@@ -1294,15 +1294,20 @@ def _compute_energy_decay_curve(
     start_index_int = np.where(dynamic_range_db + np.min(signal_db) > signal_db)[0][0]
     time_vector = np.arange(len(signal_power), dtype=np.float64) / fs_hz
     start_index_int = min(start_index_int, len(signal_db) - 2)
-    p = _fit_line(time_vector[start_index_int:], signal_db[start_index_int:])
-    avoid_corrections = p[1] >= 0.0  # Check if slope makes sense
+    slope, intercept, _ = _fit_line(
+        time_vector[start_index_int:], signal_db[start_index_int:]
+    )
+    # The level must decay and be above the noise at the start
+    avoid_corrections = not (slope < 0.0 and intercept > to_db(noise_power, False))
 
-    # Lundeby's compensation energy
-    B = from_db(p[0], False)
-    t_1 = (to_db(noise_power, False) - p[0]) / p[1]
-    avoid_corrections |= t_1 <= 0.0  # Check if intersection time makes sense
-    A = np.log(noise_power / B) / t_1
-    e_comp = -B / A * np.exp(A * t_1)
+    # Lundeby's compensation energy: integral of the fitted decay B*exp(A*t),
+    # from the end of the integrated signal to infinity. (In [2], the signal is
+    # truncated at the intersection with the noise, here it might not be)
+    e_comp = 0.0
+    if not avoid_corrections:
+        A = slope * np.log(10.0) / 10.0
+        t_end = len(signal_power) / fs_hz
+        e_comp = -from_db(intercept + slope * t_end, False) / A
 
     # Correct noise
     signal_power -= noise_power

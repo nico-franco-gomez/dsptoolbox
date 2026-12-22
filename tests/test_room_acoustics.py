@@ -128,6 +128,33 @@ class TestRoomAcousticsModule:
         np.testing.assert_allclose(rt[0], 6.908 * tau, rtol=0.02)
         assert corr[0] < -0.999
 
+    @pytest.mark.parametrize("noise_db", [-60.0, -45.0])
+    @pytest.mark.parametrize("length_s", [0.8, 1.2, 1.5])
+    def test_reverb_time_of_truncated_decay(self, length_s, noise_db):
+        """The recording stops before the decay is over. The energy that is
+        missing after its end must be compensated: without it, the energy
+        decay curve bends down and the reverberation time is too short; with
+        the energy of another point in time, it is too long.
+
+        """
+        fs = 16_000
+        rt_expected = 1.5
+        rng = np.random.default_rng(0)
+        t = np.arange(int(length_s * fs)) / fs
+        # Random signs: noise-like, but with an exactly exponential energy
+        decay = rng.choice([-1.0, 1.0], len(t)) * 10.0 ** (-3.0 * t / rt_expected)
+        td = np.hstack([np.zeros(fs // 10), decay])
+        td += rng.normal(0, 10.0 ** (noise_db / 20.0), len(td))
+        ir = dsp.ImpulseResponse(None, td[:, None], fs)
+
+        for mode in (
+            dsp.room_acoustics.ReverbTime.T20,
+            dsp.room_acoustics.ReverbTime.T30,
+            dsp.room_acoustics.ReverbTime.Adaptive,
+        ):
+            rt, _ = dsp.room_acoustics.reverb_time(ir, mode, automatic_trimming=False)
+            np.testing.assert_allclose(rt[0], rt_expected, rtol=0.03)
+
     def test_room_modes(self):
         # A multi-channel signal, to also exercise the per-channel path
         y = dsp.Signal(

@@ -89,6 +89,13 @@ Bugfix
   `AssertionError` (e.g., for measurements at high sampling rates)
 - `transforms.warp_filter` failed with a `TypeError` for every warping factor:
   the gain correction used the `WarpingFactor` instead of its numeric value
+- `room_acoustics.reverb_time` (and the bass ratio in `descriptors`): the
+  compensation for the energy after the end of the impulse response used the
+  slope of the fitted decay as its intercept and vice versa, and was computed
+  for the intersection with the noise instead of for the end of the integrated
+  signal. Reverberation times change, above all for impulse responses that end
+  before the decay is over or with a noise floor less than about 50 dB below
+  the start of the decay
 - `realtime.ParallelFilter` creates its sections at instantiation: one per
   complex pole in the given order, followed by the real poles in pairs.
   `set_coefficients` follows this order (before, the order of `zpk2sos`) and
