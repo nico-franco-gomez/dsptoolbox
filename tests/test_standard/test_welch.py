@@ -22,13 +22,15 @@ def test_only_complete_frames(length, frames):
         np.testing.assert_array_equal(framed[:, -1, 0], x[start : start + WINDOW, 0])
 
 
-@pytest.mark.parametrize("length", [1024, 4608, 5000])
-def test_welch_equals_scipy(length):
+@pytest.mark.parametrize("average", ["Mean", "Median"])
+@pytest.mark.parametrize("length", [1024, 4608, 5000, 5120])  # 1, 8, 8, 9 frames
+def test_welch_equals_scipy(length, average):
     """Spectrum, cross-spectral matrix and transfer function."""
     rng = np.random.default_rng(3)
     x = rng.standard_normal((length, 2))
     x[:, 1] = 0.5 * x[:, 0] + 0.1 * x[:, 1]
     how = dict(fs=FS, window="hann", nperseg=WINDOW, detrend=False)
+    how["average"] = average.lower()
     s = dsp.Signal(None, x, FS, constrain_amplitude=False)
     s = s.set_spectrum_parameters(
         method=dsp.SpectrumMethod.WelchPeriodogram,
@@ -37,11 +39,13 @@ def test_welch_equals_scipy(length):
         window_type=dsp.Window.Hann,
         overlap_percent=50,
         detrend=False,
-        average=dsp.SpectrumAverageMethod.Mean,
+        average=dsp.SpectrumAverageMethod[average],
     )
     xx, yy = signal.welch(x, axis=0, **how)[1].T
     xy = signal.csd(x[:, 0], x[:, 1], **how)[1]
-    np.testing.assert_allclose(s.get_spectrum()[1], np.column_stack((xx, yy)))
+    spectrum = s.get_spectrum()[1]
+    assert np.isrealobj(spectrum)
+    np.testing.assert_allclose(spectrum, np.column_stack((xx, yy)))
     csm = s.get_csm()[1]
     np.testing.assert_allclose(np.abs(csm[:, 1, 0]), np.abs(xy))
 

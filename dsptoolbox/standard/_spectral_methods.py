@@ -139,14 +139,18 @@ def _welch(
     if average == SpectrumAverageMethod.Mean:
         csd = np.mean(sp_frames, axis=1)
     else:
-        csd = np.median(sp_frames.real, axis=1) + 1j * np.median(sp_frames.imag, axis=1)
-        # Bias according to reference
+        csd = np.median(sp_frames.real, axis=1)
+        if not autospectrum:
+            csd = csd + 1j * np.median(sp_frames.imag, axis=1)
+        # Bias according to reference (Allen et al., appendix B): alternating
+        # harmonic series up to the (odd) number of frames
         n = (
             sp_frames.shape[1]
             if sp_frames.shape[1] % 2 == 1
             else sp_frames.shape[1] - 1
         )
-        bias: float = float(np.sum((-1) ** (n + 1) / n))
+        k = np.arange(1, n + 1)
+        bias: float = float(np.sum((-1.0) ** (k + 1) / k))
         csd /= bias
 
     # Weighting (with 2 because one-sided)

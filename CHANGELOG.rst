@@ -109,6 +109,9 @@ Bugfix
   was much too high
 - `lufs_integrated` left out the last block if the signal ended with it, and
   returned `NaN` for a signal of exactly one block (400 ms)
+- `SpectrumAverageMethod.Median` gave levels that were too high by about the
+  number of averaged frames (7 dB with 8 frames, 17 dB with 80), and complex
+  numbers for power spectra
 - `realtime.ParallelFilter` creates its sections at instantiation: one per
   complex pole in the given order, followed by the real poles in pairs.
   `set_coefficients` follows this order (before, the order of `zpk2sos`) and
