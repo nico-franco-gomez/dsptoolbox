@@ -99,6 +99,9 @@ Bugfix
 - `transfer_functions.trim_ir` and the automatic trimming in `room_acoustics`
   no longer depend on the level of the impulse response. With a peak clearly
   above 1, often only the first few milliseconds were kept
+- `transfer_functions.trim_ir` could return an end after the last sample for
+  impulse responses that stop before their decay is over. With automatic
+  trimming, `room_acoustics.reverb_time` then failed with an `IndexError`
 - `realtime.ParallelFilter` creates its sections at instantiation: one per
   complex pole in the given order, followed by the real poles in pairs.
   `set_coefficients` follows this order (before, the order of `zpk2sos`) and

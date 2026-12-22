@@ -313,12 +313,12 @@ def _trim_ir(
     start_index = int(np.max([0, impulse_index - 1 - offset_start_samples]))
     impulse_index -= start_index
 
-    # ETC (from impulse until end)
+    # ETC (from impulse until end, without the zero-padding of the FFT)
+    ir_from_impulse = time_data[start_index + impulse_index :]
     etc = to_db(
-        hilbert(
-            time_data[start_index + impulse_index :],
-            N=next_fast_len(len(time_data) - start_index - impulse_index, False),
-        ),
+        hilbert(ir_from_impulse, N=next_fast_len(len(ir_from_impulse), False))[
+            : len(ir_from_impulse)
+        ],
         True,
     )
 

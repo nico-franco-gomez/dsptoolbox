@@ -221,3 +221,30 @@ def test_trim_ir_independent_of_level(gain):
     np.testing.assert_array_equal(
         trimmed.time_data[:, 0], (td * gain)[int(start) : int(stop)]
     )
+
+
+def test_trimming_end_within_ir():
+    """A recording that stops before its decay is over ends, at the latest,
+    with its last sample. The reverberation time can then be computed."""
+    fs = 8_000
+    rt_expected = 1.5
+    n_ends_at_last_sample = 0
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        # Lengths for which the FFT needs zero-padding
+        n = 4_003 + 2 * seed
+        decay = rng.normal(0, 0.3, n) * 10.0 ** (-3.0 * np.arange(n) / fs / rt_expected)
+        decay[0] = 1.0
+        td = np.hstack([np.zeros(400), decay])
+        td += rng.normal(0, 1e-4, len(td))
+        ir = dsp.ImpulseResponse(None, td[:, None], fs)
+        trimmed, start, stop = dsp.transfer_functions.trim_ir(ir)
+        assert stop <= len(td)
+        assert trimmed.length_samples == stop - start
+        n_ends_at_last_sample += int(stop == len(td))
+        rt, _ = dsp.room_acoustics.reverb_time(
+            ir, dsp.room_acoustics.ReverbTime.T20, automatic_trimming=True
+        )
+        np.testing.assert_allclose(rt[0], rt_expected, rtol=0.15)
+    # Otherwise, this does not test anything
+    assert n_ends_at_last_sample > 0
