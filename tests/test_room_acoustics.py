@@ -789,3 +789,31 @@ class TestModalAnalysis:
             model.to_parallel_filter(4_000, n_fir=2)
         with pytest.raises(AssertionError):
             model.to_parallel_filter(300)
+
+
+class TestPearsonHelpers:
+    def test_same_as_scipy(self):
+        from scipy.stats import pearsonr
+
+        from dsptoolbox.helpers.other import _pearson_r, _pearson_r_growing
+
+        x = np.arange(5000) / 48e3
+        y = -60.0 * x + np.cumsum(_rng.normal(0, 1e-2, len(x)))
+        lengths = np.array([2, 10, 777, 5000])
+        expected = [pearsonr(x[:n], y[:n])[0] for n in lengths]
+        np.testing.assert_allclose(
+            [_pearson_r(x[:n], y[:n]) for n in lengths], expected, atol=1e-10
+        )
+        np.testing.assert_allclose(
+            _pearson_r_growing(x, y, lengths), expected, atol=1e-10
+        )
+
+    def test_invalid_lengths(self):
+        from dsptoolbox.helpers.other import _pearson_r, _pearson_r_growing
+
+        x = np.arange(5.0)
+        with pytest.raises(ValueError):
+            _pearson_r(x[:1], x[:1])
+        with pytest.raises(ValueError):
+            _pearson_r_growing(x, x, np.array([1, 4]))
+        assert np.isnan(_pearson_r(x, np.ones(5)))

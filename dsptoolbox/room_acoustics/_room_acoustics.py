@@ -7,9 +7,9 @@ from warnings import warn
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.stats import pearsonr
 
 from ..helpers.gain_and_level import from_db, to_db
+from ..helpers.other import _pearson_r, _pearson_r_growing
 from ..plots import general_plot
 from ..tools import time_smoothing
 from ..transfer_functions._transfer_functions import _trim_ir
@@ -1194,11 +1194,8 @@ def _get_best_linear_fit_for_edc(
     # Invert for using searchsorted which is faster than other alternatives
     edc_inverted = edc[::-1]
     i1 = len(edc) - np.searchsorted(edc_inverted, start_value)
-    rs = np.zeros(len(steps))
-
-    for ind, step in enumerate(steps):
-        i2 = len(edc) - np.searchsorted(edc_inverted, step)
-        rs[ind] = pearsonr(time_vector[i1:i2], edc[i1:i2])[0]
+    i2 = len(edc) - np.searchsorted(edc_inverted, steps)
+    rs = _pearson_r_growing(time_vector[i1:], edc[i1:], i2 - i1)
 
     ind_min = np.argmin(rs)
     return steps[ind_min], rs[ind_min]
@@ -1242,7 +1239,7 @@ def _get_polynomial_coeffs_from_edc(
     i2 = L - np.searchsorted(edc_inverted, end_value)
 
     coeff = np.polyfit(time_vector[i1:i2], edc[i1:i2], 1)
-    r_coefficient = pearsonr(time_vector[i1:i2], edc[i1:i2])[0]
+    r_coefficient = _pearson_r(time_vector[i1:i2], edc[i1:i2])
 
     return coeff, r_coefficient
 

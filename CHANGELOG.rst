@@ -106,6 +106,11 @@ Misc
 ~~~~
 - `filterbanks.arma` documents the poor conditioning of polynomial coefficients
   for clustered (e.g., low-frequency) poles at high orders
+- `room_acoustics.reverb_time` with `ReverbTime.Adaptive` is about twice as
+  fast, the other modes, `room_acoustics.descriptors` and
+  `transfer_functions.trim_ir` by 10 to 20 %: correlation coefficients are
+  computed without the unused p-value and, for the adaptive range, with
+  running sums. Results are the same
 
 Removed
 ~~~~~~~

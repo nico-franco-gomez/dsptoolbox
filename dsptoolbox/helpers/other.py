@@ -35,6 +35,44 @@ def find_nearest_points_index_in_vector(
     return indexes
 
 
+def _pearson_r(x: NDArray[np.float64], y: NDArray[np.float64]) -> float:
+    """Pearson correlation coefficient of two vectors. The same as
+    `scipy.stats.pearsonr(x, y)[0]`, without the cost of its p-value.
+
+    """
+    if len(x) != len(y) or len(x) < 2:
+        raise ValueError("x and y must have the same length of at least 2")
+    x = x - np.mean(x)
+    y = y - np.mean(y)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = np.dot(x, y) / np.sqrt(np.dot(x, x) * np.dot(y, y))
+    return float(np.clip(r, -1.0, 1.0))
+
+
+def _pearson_r_growing(
+    x: NDArray[np.float64], y: NDArray[np.float64], lengths: NDArray[np.int_]
+) -> NDArray[np.float64]:
+    """Pearson correlation coefficients of the first `lengths` samples of two
+    vectors, from running sums in a single pass over the data.
+
+    """
+    lengths = np.asarray(lengths)
+    if np.min(lengths) < 2 or np.max(lengths) > min(len(x), len(y)):
+        raise ValueError("Every length must be between 2 and that of x and y")
+    # Without the mean, the running sums keep their precision
+    longest = np.max(lengths)
+    x = x[:longest] - np.mean(x[:longest])
+    y = y[:longest] - np.mean(y[:longest])
+    s_x, s_y, s_xx, s_yy, s_xy = (
+        np.cumsum(v)[lengths - 1] for v in (x, y, x * x, y * y, x * y)
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = (s_xy - s_x * s_y / lengths) / np.sqrt(
+            (s_xx - s_x**2 / lengths) * (s_yy - s_y**2 / lengths)
+        )
+    return np.clip(r, -1.0, 1.0)
+
+
 def find_frequencies_above_threshold(
     spec: NDArray[np.float64],
     f: NDArray[np.float64],

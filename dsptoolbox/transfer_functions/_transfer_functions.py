@@ -8,10 +8,13 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.fft import next_fast_len
 from scipy.signal import get_window, hilbert
-from scipy.stats import pearsonr
 
 from ..helpers.gain_and_level import to_db
-from ..helpers.other import _pad_trim, find_nearest_points_index_in_vector
+from ..helpers.other import (
+    _pad_trim,
+    _pearson_r,
+    find_nearest_points_index_in_vector,
+)
 from ..helpers.windows import calculate_tukey_like_window as _calculate_window
 from ..standard.enums import Window, WindowType
 from ..tools import time_smoothing
@@ -357,10 +360,10 @@ def _trim_ir(
         end_with_current_window = min(
             (current_start_position * 2 + window_length) // 2, len(envelope)
         )
-        corr_coeff[ind] = pearsonr(
+        corr_coeff[ind] = _pearson_r(
             x[:end_with_current_window],
             envelope[:end_with_current_window],
-        )[0]
+        )
         end[ind] = end_with_current_window
 
     select = np.argmin(corr_coeff)
