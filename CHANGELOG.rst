@@ -98,7 +98,8 @@ Bugfix
   the start of the decay
 - `transfer_functions.trim_ir` and the automatic trimming in `room_acoustics`
   no longer depend on the level of the impulse response. With a peak clearly
-  above 1, often only the first few milliseconds were kept
+  above 1, or in low frequency bands, often only the first few milliseconds
+  were kept, which gave much too short reverberation times
 - `transfer_functions.trim_ir` could return an end after the last sample for
   impulse responses that stop before their decay is over. With automatic
   trimming, `room_acoustics.reverb_time` then failed with an `IndexError`

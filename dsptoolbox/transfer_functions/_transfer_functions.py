@@ -304,11 +304,6 @@ def _trim_ir(
     # Start index
     impulse_index = int(np.argmax(np.abs(time_data)))
 
-    # The search for the end expects levels relative to the peak
-    peak = np.abs(time_data[impulse_index])
-    if peak > 0.0:
-        time_data = time_data / peak
-
     offset_start_samples = int(offset_start_s * fs_hz + 0.5)
     start_index = int(np.max([0, impulse_index - 1 - offset_start_samples]))
     impulse_index -= start_index
@@ -350,7 +345,9 @@ def _trim_ir(
     corr_coeff = np.zeros(len(window_lengths))
     for ind, window_length in enumerate(window_lengths):
         current_start_position = 0
-        current_window_mean_db: float = 0.0
+        # Any level is allowed in the first window: the envelope can be above the
+        # peak of the samples, mostly at low frequencies
+        current_window_mean_db: float = np.inf
 
         for _ in range(len(envelope) // window_length):
             new_window_mean_db = np.mean(

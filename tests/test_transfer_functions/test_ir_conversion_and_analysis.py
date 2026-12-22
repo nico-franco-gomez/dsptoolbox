@@ -198,6 +198,22 @@ def test_trim_ir_digital_silence_after_decay():
     assert start < 100 + np.argmax(np.abs(decay)) < stop <= n
 
 
+@pytest.mark.parametrize("gain", [1e-3, 1.0, 100.0])
+@pytest.mark.parametrize("frequency_hz", [63.0, 125.0, 250.0, 1000.0])
+def test_trim_ir_of_a_low_band(gain, frequency_hz):
+    """The envelope of a narrow, low band starts above the peak of its samples:
+    this must not be taken for the end of the decay."""
+    fs = 48_000
+    t = np.arange(fs) / fs
+    rng = np.random.default_rng(0)
+    for phase in np.linspace(0, np.pi, 7):
+        band = np.sin(2 * np.pi * frequency_hz * t + phase) * 10 ** (-3 * t / 0.5)
+        td = np.hstack([np.zeros(480), band]) + rng.normal(0, 1e-5, fs + 480)
+        ir = dsp.ImpulseResponse(None, gain * td[:, None], fs)
+        _, start, stop = dsp.transfer_functions.trim_ir(ir)
+        assert stop - start > 0.3 * fs
+
+
 @pytest.mark.parametrize("gain", [1e-3, 5.0, 100.0])
 def test_trim_ir_independent_of_level(gain):
     """The end of the IR must not depend on its level, also when its peak is
