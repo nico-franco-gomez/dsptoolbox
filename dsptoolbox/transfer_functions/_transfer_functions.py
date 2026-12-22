@@ -303,6 +303,12 @@ def _trim_ir(
 
     # Start index
     impulse_index = int(np.argmax(np.abs(time_data)))
+
+    # The search for the end expects levels relative to the peak
+    peak = np.abs(time_data[impulse_index])
+    if peak > 0.0:
+        time_data = time_data / peak
+
     offset_start_samples = int(offset_start_s * fs_hz + 0.5)
     start_index = int(np.max([0, impulse_index - 1 - offset_start_samples]))
     impulse_index -= start_index

@@ -196,3 +196,28 @@ def test_trim_ir_digital_silence_after_decay():
         dsp.ImpulseResponse(None, x, fs), channel=0, start_offset_s=1e-3
     )
     assert start < 100 + np.argmax(np.abs(decay)) < stop <= n
+
+
+@pytest.mark.parametrize("gain", [1e-3, 5.0, 100.0])
+def test_trim_ir_independent_of_level(gain):
+    """The end of the IR must not depend on its level, also when its peak is
+    above 1 (0 dBFS)."""
+    fs = 16_000
+    rng = np.random.default_rng(0)
+    decay = rng.normal(0, 0.2, fs) * 10.0 ** (-3.0 * np.arange(fs) / fs / 0.6)
+    decay[0] = 1.0
+    td = np.hstack([np.zeros(800), decay])
+    td += rng.normal(0, 1e-4, len(td))
+
+    def trim(td):
+        ir = dsp.ImpulseResponse(None, td[:, None], fs)
+        return dsp.transfer_functions.trim_ir(ir)
+
+    _, start, stop = trim(td)
+    trimmed, start_gain, stop_gain = trim(td * gain)
+    assert (start, stop) == (start_gain, stop_gain)
+    assert stop - start > 0.3 * fs
+    # The level of the output is kept
+    np.testing.assert_array_equal(
+        trimmed.time_data[:, 0], (td * gain)[int(start) : int(stop)]
+    )

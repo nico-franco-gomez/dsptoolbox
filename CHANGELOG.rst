@@ -96,6 +96,9 @@ Bugfix
   signal. Reverberation times change, above all for impulse responses that end
   before the decay is over or with a noise floor less than about 50 dB below
   the start of the decay
+- `transfer_functions.trim_ir` and the automatic trimming in `room_acoustics`
+  no longer depend on the level of the impulse response. With a peak clearly
+  above 1, often only the first few milliseconds were kept
 - `realtime.ParallelFilter` creates its sections at instantiation: one per
   complex pole in the given order, followed by the real poles in pairs.
   `set_coefficients` follows this order (before, the order of `zpk2sos`) and
