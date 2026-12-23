@@ -18,6 +18,11 @@ Added
   an integer delay before the complex cepstrum and returns the delays;
   `from_complex_cepstrum(..., delay_samples=...)` applies them again (as
   MATLAB's `cceps`/`icceps`)
+- `filterbanks.get_lowshelf_filter_high_order` and
+  `filterbanks.get_highshelf_filter_high_order`: minimum-phase Butterworth
+  shelving filters of any order, with half of the gain (in dB) at the corner
+- `filterbanks.get_peaking_filter_high_order` also designs cuts (the inverse of
+  the boost) and accepts a gain of 0 dB
 - `Filter.is_stable` (all poles inside the unit circle) and
   `Filter.is_minimum_phase` (all zeros inside the unit circle). The roots are
   taken from the zpk representation, per second-order section, or from ba
@@ -87,6 +92,10 @@ Bugfix
   `Signal` already did. Round-off of the FFT convolution made magnitude
   spectra with a large dynamic range slightly negative, which raised an
   `AssertionError` (e.g., for measurements at high sampling rates)
+- `filterbanks.get_peaking_filter_high_order` failed with ``ValueError: Array
+  contains complex value with no matching conjugate`` for some broad filters
+  (e.g., 1 kHz, `q=0.71` and 40 dB at 44.1 kHz). The second-order sections are
+  now computed directly from the analog prototype
 - `transforms.warp_filter` failed with a `TypeError` for every warping factor:
   the gain correction used the `WarpingFactor` instead of its numeric value
 - `room_acoustics.reverb_time` (and the bass ratio in `descriptors`): the

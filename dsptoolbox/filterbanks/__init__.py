@@ -26,6 +26,8 @@ Other:
 - `pinking_filter()`: Get a -3 dB/octave filter.
 - `matched_biquad()`: Analog-matched biquad filters.
 - `get_peaking_filter_high_order()`: Design a higher-order peaking EQ filter.
+- `get_lowshelf_filter_high_order()`, `get_highshelf_filter_high_order()`:
+  Design higher-order shelving EQ filters.
 - `gaussian_kernel()`: IIR first-order approximation of a gaussian window.
 - `fractional_delay()`: IIR filter with tunable, fractional delay.
 - `arma()`: IIR filter approximation of an impulse response.
@@ -54,7 +56,12 @@ from .crossovers import (
     linkwitz_riley_crossovers,
     qmf_crossover,
 )
-from .equalizers import get_peaking_filter_high_order, matched_biquad
+from .equalizers import (
+    get_highshelf_filter_high_order,
+    get_lowshelf_filter_high_order,
+    get_peaking_filter_high_order,
+    matched_biquad,
+)
 from .filters import (
     complementary_fir_filter,
     fractional_delay,
@@ -78,6 +85,8 @@ __all__ = [
     "pinking_filter",
     "matched_biquad",
     "get_peaking_filter_high_order",
+    "get_lowshelf_filter_high_order",
+    "get_highshelf_filter_high_order",
     "gaussian_kernel",
     "arma",
     "fractional_delay",

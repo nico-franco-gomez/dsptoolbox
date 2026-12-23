@@ -1,8 +1,9 @@
-"""Equalizer filter design functions, including higher-order peaking EQ."""
+"""Equalizer filter design functions, including higher-order peaking and
+shelving EQs."""
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import optimize, signal, special
+from scipy import optimize, special
 
 from ..classes import Filter
 from ..standard.enums import BiquadEqType, IirDesignMethod
@@ -442,6 +443,81 @@ def _prototype(
     raise ValueError(f"Unsupported IIR design method: {filter_design_method!r}")
 
 
+def _conjugate_groups(
+    roots: NDArray[np.complex128],
+) -> tuple[NDArray[np.complex128], NDArray[np.float64]]:
+    """Split the roots of a real polynomial into the upper halves of the
+    complex-conjugate pairs (sorted by their damping) and the real roots."""
+    is_real = np.abs(roots.imag) <= 1e-9 * np.abs(roots)
+    upper = roots[~is_real & (roots.imag > 0)]
+    order = np.argsort(np.abs(upper.real) / np.abs(upper))
+    return upper[order], np.sort(roots[is_real].real)
+
+
+def _lowpass_quadratics(roots: NDArray[np.complex128]) -> NDArray[np.float64]:
+    """Factors ``a * s**2 + b * s + c`` with the given roots, one per row. For
+    an odd number of roots, the last one is of first order (``a = 0``)."""
+    upper, real = _conjugate_groups(roots)
+    rows = [[1.0, -2.0 * root.real, abs(root) ** 2] for root in upper]
+    for k in range(0, len(real) - 1, 2):
+        rows.append([1.0, -(real[k] + real[k + 1]), real[k] * real[k + 1]])
+    if len(real) % 2:
+        rows.append([0.0, 1.0, -real[-1]])
+    return np.array(rows)
+
+
+def _bandpass_quadratics(
+    roots: NDArray[np.complex128], center: float, bandwidth: float
+) -> NDArray[np.float64]:
+    """Factors ``a * s**2 + b * s + c``, one per row, of the lowpass prototype
+    with the given roots after the lowpass-to-bandpass transform."""
+    upper, real = _conjugate_groups(roots)
+    rows = []
+    for root in upper:
+        # The two roots of s**2 - root * bandwidth * s + center**2 (each has its
+        # conjugate from the conjugate root). The larger one is computed first
+        # to avoid cancellation.
+        half = root * bandwidth / 2
+        difference = np.sqrt(half**2 - center**2)
+        first = max(half + difference, half - difference, key=abs)
+        for s in sorted([first, center**2 / first], key=abs):
+            rows.append([1.0, -2.0 * s.real, abs(s) ** 2])
+    rows += [[1.0, -root * bandwidth, center**2] for root in real]
+    return np.array(rows)
+
+
+def _bilinear_sos(
+    numerators: NDArray[np.float64], denominators: NDArray[np.float64], gain: float
+) -> NDArray[np.float64]:
+    """Bilinear transform ``s = (1 - z**-1) / (1 + z**-1)`` of second-order (or
+    first-order, ``a = 0``) analog factors to normalized second-order sections."""
+
+    def transform(factors: NDArray[np.float64]) -> NDArray[np.float64]:
+        a, b, c = factors.T
+        first_order = a == 0.0
+        return np.stack(
+            [
+                a + b + c,
+                np.where(first_order, c - b, 2 * (c - a)),
+                np.where(first_order, 0.0, a - b + c),
+            ],
+            axis=1,
+        )
+
+    b, a = transform(numerators), transform(denominators)
+    sos = np.concatenate([b / a[:, :1], a / a[:, :1]], axis=1)
+    sos[0, :3] *= gain
+    return sos
+
+
+_FLAT_SOS = np.array([[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]])
+
+
+def _is_flat(gain_db: float) -> bool:
+    """Whether an equalizer with this gain does nothing."""
+    return abs(gain_db) < 1e-9
+
+
 def _peaking_sos(
     filter_design_method: IirDesignMethod,
     order: int,
@@ -464,21 +540,16 @@ def _peaking_sos(
         np.pi * frequency_hz * 2 ** (-bandwidth_octaves / 2) / sampling_rate_hz
     )
     warped_bandwidth = warped_center**2 / warped_lower_edge - warped_lower_edge
+    return _bilinear_sos(
+        _bandpass_quadratics(zeros, warped_center, warped_bandwidth),
+        _bandpass_quadratics(poles, warped_center, warped_bandwidth),
+        gain,
+    )
 
-    def lowpass_to_bandpass(roots: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        return np.concatenate(
-            [
-                np.roots([1, -root * warped_bandwidth, warped_center**2])
-                for root in roots
-            ]
-        )
 
-    analog_zeros = lowpass_to_bandpass(zeros)
-    analog_poles = lowpass_to_bandpass(poles)
-    digital_gain = (gain * np.prod(1 - analog_zeros) / np.prod(1 - analog_poles)).real
-    digital_zeros = (1 + analog_zeros) / (1 - analog_zeros)
-    digital_poles = (1 + analog_poles) / (1 - analog_poles)
-    return signal.zpk2sos(digital_zeros, digital_poles, digital_gain)
+def _invert_sos(sos: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Inverse of a minimum-phase filter, with normalized sections."""
+    return np.concatenate([sos[:, 3:], sos[:, :3]], axis=1) / sos[:, :1]
 
 
 def get_peaking_filter_high_order(
@@ -494,7 +565,8 @@ def get_peaking_filter_high_order(
 
     The resulting filter has order ``2 * order`` and is represented in second-
     order sections. The design supports Bessel, Butterworth, Chebyshev I,
-    Chebyshev II, and elliptic analog prototypes.
+    Chebyshev II, and elliptic analog prototypes. A cut is the exact inverse of
+    the boost with the same absolute gain.
 
     Parameters
     ----------
@@ -508,15 +580,16 @@ def get_peaking_filter_high_order(
         biquad. The octave bandwidth conversion accounts for bilinear
         frequency warping.
     gain_db : float
-        Peak gain in dB. This implementation designs boost filters only. The
-        gain at the bandwidth edge is fixed to half this value in dB.
+        Peak gain in dB, positive (boost) or negative (cut). The gain at the
+        bandwidth edge is fixed to half this value in dB. With 0 dB, the
+        filter does nothing.
     sampling_rate_hz : int
         Sampling rate in Hz.
     filter_design_method : IirDesignMethod, optional
         Analog prototype to use. Defaults to ``IirDesignMethod.Butterworth``.
     stopband_ripple_db : float, optional
         Stopband ripple level in dB, required for Chebyshev II and elliptic
-        designs. Must be between 0 dB and half of ``gain_db``.
+        designs. Must be between 0 dB and half of the absolute ``gain_db``.
 
     Returns
     -------
@@ -551,9 +624,10 @@ def get_peaking_filter_high_order(
     if not 0 < lower_edge_hz < frequency_hz:
         raise ValueError("q is outside the representable range for this frequency")
     bandwidth_octaves = 2 * np.log2(frequency_hz / lower_edge_hz)
-    if not np.isfinite(gain_db) or gain_db <= 0:
-        raise ValueError("gain_db must be finite and positive")
-    bandwidth_gain_db = gain_db / 2
+    if not np.isfinite(gain_db):
+        raise ValueError("gain_db must be finite")
+    boost_db = abs(gain_db)
+    bandwidth_gain_db = boost_db / 2
 
     uses_stopband_ripple = filter_design_method in (
         IirDesignMethod.Chebyshev2,
@@ -573,14 +647,155 @@ def get_peaking_filter_high_order(
             "stopband_ripple_db is only used by Chebyshev2 and Elliptic designs"
         )
 
+    if _is_flat(gain_db):
+        return Filter.from_sos(_FLAT_SOS.copy(), sampling_rate_hz)
+
     sos = _peaking_sos(
         filter_design_method,
         order,
         frequency_hz,
         bandwidth_octaves,
-        gain_db,
+        boost_db,
         bandwidth_gain_db,
         stopband_ripple_db,
         sampling_rate_hz,
     )
-    return Filter.from_sos(sos, sampling_rate_hz)
+    return Filter.from_sos(_invert_sos(sos) if gain_db < 0 else sos, sampling_rate_hz)
+
+
+def _shelving_filter(
+    order: int,
+    frequency_hz: float,
+    gain_db: float,
+    sampling_rate_hz: int,
+    lowshelf: bool,
+) -> Filter:
+    """High-order Butterworth low or high shelf."""
+    if not isinstance(order, int) or isinstance(order, bool) or order < 1:
+        raise ValueError("order must be a positive integer")
+    if sampling_rate_hz <= 0:
+        raise ValueError("sampling_rate_hz must be positive")
+    if not 0 < frequency_hz < sampling_rate_hz / 2:
+        raise ValueError("frequency_hz must be between 0 and the Nyquist frequency")
+    if not np.isfinite(gain_db):
+        raise ValueError("gain_db must be finite")
+    if _is_flat(gain_db):
+        return Filter.from_sos(_FLAT_SOS.copy(), sampling_rate_hz)
+
+    zeros, poles, gain = _prototype(
+        IirDesignMethod.Butterworth, order, abs(gain_db), abs(gain_db) / 2, None
+    )
+    # Move the corner from 1 to the prewarped frequency with s -> s / w (low
+    # shelf) or s -> w / s (high shelf)
+    w = np.tan(np.pi * frequency_hz / sampling_rate_hz)
+
+    def factors(roots: NDArray[np.complex128]) -> NDArray[np.float64]:
+        out = _lowpass_quadratics(roots)
+        if lowshelf:
+            return out * np.array([1.0, w, w**2])
+        out = out[:, ::-1] * np.array([1.0, w, w**2])
+        # first order: (b * w / s + c) * s = c * s + b * w
+        first_order = out[:, 2] == 0.0
+        out[first_order] = np.roll(out[first_order], 1, axis=1)
+        return out
+
+    sos = _bilinear_sos(factors(zeros), factors(poles), gain)
+    return Filter.from_sos(_invert_sos(sos) if gain_db < 0 else sos, sampling_rate_hz)
+
+
+def get_lowshelf_filter_high_order(
+    order: int, frequency_hz: float, gain_db: float, sampling_rate_hz: int
+) -> Filter:
+    """Design a high-order minimum-phase low-shelf equalizer filter with a
+    Butterworth (maximally flat, monotonic) prototype [1], [2].
+
+    Parameters
+    ----------
+    order : int
+        Order of the filter. The slope between both levels approaches
+        ``6 * order`` dB per octave for large gains.
+    frequency_hz : float
+        Corner frequency in Hz, where the gain is half of `gain_db` (in dB).
+    gain_db : float
+        Gain in dB below the corner (exact at 0 Hz), positive or negative. The
+        gain at the Nyquist frequency is 0 dB. A cut is the exact inverse of
+        the boost with the same absolute gain. With 0 dB, the filter does
+        nothing.
+    sampling_rate_hz : int
+        Sampling rate in Hz.
+
+    Returns
+    -------
+    Filter
+        Low shelf in second-order sections.
+
+    Raises
+    ------
+    ValueError
+        If the design parameters are invalid.
+
+    Notes
+    -----
+    - The corner frequency is prewarped for the bilinear transform, so its gain
+      is exact.
+    - With `order=2`, this is the low-shelf biquad of `Filter.biquad` with
+      ``q=1/sqrt(2)``.
+
+    References
+    ----------
+    - [1]: S. J. Orfanidis, High-Order Digital Parametric Equalizer Design.
+      Journal of the Audio Engineering Society 53(11). 2005.
+    - [2]: M. Holters, U. Zoelzer. Parametric Higher-Order Shelving Filters.
+      EUSIPCO 2006.
+
+    """
+    return _shelving_filter(order, frequency_hz, gain_db, sampling_rate_hz, True)
+
+
+def get_highshelf_filter_high_order(
+    order: int, frequency_hz: float, gain_db: float, sampling_rate_hz: int
+) -> Filter:
+    """Design a high-order minimum-phase high-shelf equalizer filter with a
+    Butterworth (maximally flat, monotonic) prototype [1], [2].
+
+    Parameters
+    ----------
+    order : int
+        Order of the filter. The slope between both levels approaches
+        ``6 * order`` dB per octave for large gains.
+    frequency_hz : float
+        Corner frequency in Hz, where the gain is half of `gain_db` (in dB).
+    gain_db : float
+        Gain in dB above the corner (exact at the Nyquist frequency), positive
+        or negative. The gain at 0 Hz is 0 dB. A cut is the exact inverse of
+        the boost with the same absolute gain. With 0 dB, the filter does
+        nothing.
+    sampling_rate_hz : int
+        Sampling rate in Hz.
+
+    Returns
+    -------
+    Filter
+        High shelf in second-order sections.
+
+    Raises
+    ------
+    ValueError
+        If the design parameters are invalid.
+
+    Notes
+    -----
+    - The corner frequency is prewarped for the bilinear transform, so its gain
+      is exact.
+    - With `order=2`, this is the high-shelf biquad of `Filter.biquad` with
+      ``q=1/sqrt(2)``.
+
+    References
+    ----------
+    - [1]: S. J. Orfanidis, High-Order Digital Parametric Equalizer Design.
+      Journal of the Audio Engineering Society 53(11). 2005.
+    - [2]: M. Holters, U. Zoelzer. Parametric Higher-Order Shelving Filters.
+      EUSIPCO 2006.
+
+    """
+    return _shelving_filter(order, frequency_hz, gain_db, sampling_rate_hz, False)
