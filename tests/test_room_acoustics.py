@@ -536,6 +536,20 @@ class TestModalAnalysis:
             assert np.all(np.diff(f) >= 0)
         assert orders == [8, 16, 24]
 
+    def test_stabilize_poles_is_the_second_step_of_identify_modes(self):
+        ra = dsp.room_acoustics
+        irs, _, _ = _modal_irs()
+        estimator = ra.MatrixPencil()
+        found = list(ra.iter_poles(irs, estimator, self.f_range))
+        for criteria in (None, ra.StabilityCriteria(0.002, 0.01, 5, 0.5)):
+            expected = ra.identify_modes(irs, estimator, self.f_range, criteria)
+            diagram, poles, stable_orders = ra.stabilize_poles(iter(found), criteria)
+            np.testing.assert_allclose(poles, expected.model.poles_s)
+            np.testing.assert_array_equal(stable_orders, expected.stable_orders)
+            for a, b in zip(diagram, expected.stabilization, strict=True):
+                assert a.order == b.order
+                np.testing.assert_array_equal(a.stable, b.stable)
+
     def test_single_ir_with_one_channel(self):
         irs, poles, _ = _modal_irs()
         result = dsp.room_acoustics.identify_modes(

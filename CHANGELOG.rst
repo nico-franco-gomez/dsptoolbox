@@ -54,6 +54,9 @@ Added
 - `iter_poles` yields `OrderPoles` with the mask of poles that were reflected
   inside the unit circle; `ModeIdentification.stabilization` holds
   `StabilizationOrder` entries with the same information
+- `stabilize_poles` in ``room_acoustics``: the stabilization step of
+  `identify_modes` for the poles from `iter_poles`, so that other criteria can be
+  tried without estimating the poles again
 - `AutoRegressive` estimator: optional frequency warping (`warping_factor`)
 - `ArmaMethod.MatrixPencil` and `ArmaMethod.LSCF` for `filterbanks.arma`. These
   filters are always stable and are created from zeros, poles and gain

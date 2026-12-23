@@ -4,7 +4,7 @@ of impulse responses or spectra arranged as a frequency response function (FRF)
 matrix.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -924,6 +924,48 @@ def iter_poles(
         )
 
 
+def stabilize_poles(
+    order_poles: Iterable[OrderPoles], stability: StabilityCriteria | None = None
+) -> tuple[list[StabilizationOrder], NDArray[np.complex128], NDArray[np.int64]]:
+    """Find the modes among the poles of several model orders. This is the
+    second step of `identify_modes()`. Other criteria can be tried with the
+    same poles, which take much longer to estimate.
+
+    Parameters
+    ----------
+    order_poles : Iterable[OrderPoles]
+        Poles of every model order in ascending order, from `iter_poles()`.
+    stability : `StabilityCriteria`, optional
+        Stabilization over model orders. `None` uses `StabilityCriteria()`.
+        Default: `None`.
+
+    Returns
+    -------
+    stabilization : list[StabilizationOrder]
+        Stabilization diagram with an entry for every model order.
+    poles_s : NDArray[np.complex128]
+        Continuous poles of the modes, sorted by frequency. Their residues can
+        be fitted with `modal_residues()`.
+    stable_orders : NDArray[np.int64]
+        Number of model orders over which each mode was stable.
+
+    """
+    if stability is None:
+        stability = StabilityCriteria()
+    diagram = list(order_poles)
+    masks, poles_s, stable_orders = _stabilize(
+        [entry.poles_s for entry in diagram],
+        stability.frequency_tolerance,
+        stability.damping_tolerance,
+        stability.required_orders(len(diagram)),
+    )
+    stabilization = [
+        StabilizationOrder(entry.order, entry.poles_s, entry.reflected, m)
+        for entry, m in zip(diagram, masks, strict=True)
+    ]
+    return stabilization, poles_s, stable_orders
+
+
 def modal_residues(
     data: FrfData,
     poles_s: NDArray[np.complex128],
@@ -1099,19 +1141,9 @@ def identify_modes(
         if estimator.antiresonances:
             fit_residues = False
     else:
-        if stability is None:
-            stability = StabilityCriteria()
-        diagram = list(iter_poles(data, estimator, f_range_hz))
-        masks, poles_s, stable_orders = _stabilize(
-            [entry.poles_s for entry in diagram],
-            stability.frequency_tolerance,
-            stability.damping_tolerance,
-            stability.required_orders(len(diagram)),
+        stabilization, poles_s, stable_orders = stabilize_poles(
+            iter_poles(data, estimator, f_range_hz), stability
         )
-        stabilization = [
-            StabilizationOrder(entry.order, entry.poles_s, entry.reflected, m)
-            for entry, m in zip(diagram, masks, strict=True)
-        ]
         cmif = None
 
     if fit_residues and len(poles_s) > 0:

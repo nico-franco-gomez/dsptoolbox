@@ -19,6 +19,8 @@ Modal analysis:
   `AutoRegressive`.
 - `iter_poles()`: poles for every model order of a parametric estimator
   (stabilization diagram).
+- `stabilize_poles()`: modes among the poles of all model orders; other criteria
+  can be tried without estimating the poles again.
 - `modal_residues()`: residues of given poles (least-squares frequency
   domain).
 - `ModalModel`, `ModeIdentification`, `OrderPoles`, `StabilizationOrder`,
@@ -41,6 +43,7 @@ from .modal_analysis import (
     identify_modes,
     iter_poles,
     modal_residues,
+    stabilize_poles,
 )
 from .room_acoustics import (
     ShoeboxRoom,
@@ -56,6 +59,7 @@ __all__ = [
     "identify_modes",
     "iter_poles",
     "modal_residues",
+    "stabilize_poles",
     "CMIF",
     "MatrixPencil",
     "LSCF",
