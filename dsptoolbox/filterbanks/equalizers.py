@@ -3,7 +3,7 @@ shelving EQs."""
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import optimize, special
+from scipy import optimize, signal, special
 
 from ..classes import Filter
 from ..standard.enums import BiquadEqType, IirDesignMethod
@@ -443,71 +443,13 @@ def _prototype(
     raise ValueError(f"Unsupported IIR design method: {filter_design_method!r}")
 
 
-def _conjugate_groups(
-    roots: NDArray[np.complex128],
-) -> tuple[NDArray[np.complex128], NDArray[np.float64]]:
-    """Split the roots of a real polynomial into the upper halves of the
-    complex-conjugate pairs (sorted by their damping) and the real roots."""
+def _exact_conjugates(roots: NDArray[np.complex128]) -> NDArray[np.complex128]:
+    """Roots of a real polynomial without round-off between the two of a pair and
+    in real ones. Otherwise, `scipy.signal.zpk2sos` finds no matching conjugate
+    for some broad filters, whose roots are nearly double."""
     is_real = np.abs(roots.imag) <= 1e-9 * np.abs(roots)
     upper = roots[~is_real & (roots.imag > 0)]
-    order = np.argsort(np.abs(upper.real) / np.abs(upper))
-    return upper[order], np.sort(roots[is_real].real)
-
-
-def _lowpass_quadratics(roots: NDArray[np.complex128]) -> NDArray[np.float64]:
-    """Factors ``a * s**2 + b * s + c`` with the given roots, one per row. For
-    an odd number of roots, the last one is of first order (``a = 0``)."""
-    upper, real = _conjugate_groups(roots)
-    rows = [[1.0, -2.0 * root.real, abs(root) ** 2] for root in upper]
-    for k in range(0, len(real) - 1, 2):
-        rows.append([1.0, -(real[k] + real[k + 1]), real[k] * real[k + 1]])
-    if len(real) % 2:
-        rows.append([0.0, 1.0, -real[-1]])
-    return np.array(rows)
-
-
-def _bandpass_quadratics(
-    roots: NDArray[np.complex128], center: float, bandwidth: float
-) -> NDArray[np.float64]:
-    """Factors ``a * s**2 + b * s + c``, one per row, of the lowpass prototype
-    with the given roots after the lowpass-to-bandpass transform."""
-    upper, real = _conjugate_groups(roots)
-    rows = []
-    for root in upper:
-        # The two roots of s**2 - root * bandwidth * s + center**2 (each has its
-        # conjugate from the conjugate root). The larger one is computed first
-        # to avoid cancellation.
-        half = root * bandwidth / 2
-        difference = np.sqrt(half**2 - center**2)
-        first = max(half + difference, half - difference, key=abs)
-        for s in sorted([first, center**2 / first], key=abs):
-            rows.append([1.0, -2.0 * s.real, abs(s) ** 2])
-    rows += [[1.0, -root * bandwidth, center**2] for root in real]
-    return np.array(rows)
-
-
-def _bilinear_sos(
-    numerators: NDArray[np.float64], denominators: NDArray[np.float64], gain: float
-) -> NDArray[np.float64]:
-    """Bilinear transform ``s = (1 - z**-1) / (1 + z**-1)`` of second-order (or
-    first-order, ``a = 0``) analog factors to normalized second-order sections."""
-
-    def transform(factors: NDArray[np.float64]) -> NDArray[np.float64]:
-        a, b, c = factors.T
-        first_order = a == 0.0
-        return np.stack(
-            [
-                a + b + c,
-                np.where(first_order, c - b, 2 * (c - a)),
-                np.where(first_order, 0.0, a - b + c),
-            ],
-            axis=1,
-        )
-
-    b, a = transform(numerators), transform(denominators)
-    sos = np.concatenate([b / a[:, :1], a / a[:, :1]], axis=1)
-    sos[0, :3] *= gain
-    return sos
+    return np.concatenate([upper, upper.conj(), roots[is_real].real])
 
 
 _FLAT_SOS = np.array([[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]])
@@ -540,11 +482,14 @@ def _peaking_sos(
         np.pi * frequency_hz * 2 ** (-bandwidth_octaves / 2) / sampling_rate_hz
     )
     warped_bandwidth = warped_center**2 / warped_lower_edge - warped_lower_edge
-    return _bilinear_sos(
-        _bandpass_quadratics(zeros, warped_center, warped_bandwidth),
-        _bandpass_quadratics(poles, warped_center, warped_bandwidth),
+    analog = signal.lp2bp_zpk(
+        _exact_conjugates(zeros),
+        _exact_conjugates(poles),
         gain,
+        warped_center,
+        warped_bandwidth,
     )
+    return signal.zpk2sos(*signal.bilinear_zpk(*analog, fs=0.5))
 
 
 def _invert_sos(sos: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -685,21 +630,13 @@ def _shelving_filter(
     zeros, poles, gain = _prototype(
         IirDesignMethod.Butterworth, order, abs(gain_db), abs(gain_db) / 2, None
     )
-    # Move the corner from 1 to the prewarped frequency with s -> s / w (low
-    # shelf) or s -> w / s (high shelf)
-    w = np.tan(np.pi * frequency_hz / sampling_rate_hz)
-
-    def factors(roots: NDArray[np.complex128]) -> NDArray[np.float64]:
-        out = _lowpass_quadratics(roots)
-        if lowshelf:
-            return out * np.array([1.0, w, w**2])
-        out = out[:, ::-1] * np.array([1.0, w, w**2])
-        # first order: (b * w / s + c) * s = c * s + b * w
-        first_order = out[:, 2] == 0.0
-        out[first_order] = np.roll(out[first_order], 1, axis=1)
-        return out
-
-    sos = _bilinear_sos(factors(zeros), factors(poles), gain)
+    analog = (signal.lp2lp_zpk if lowshelf else signal.lp2hp_zpk)(
+        _exact_conjugates(zeros),
+        _exact_conjugates(poles),
+        gain,
+        np.tan(np.pi * frequency_hz / sampling_rate_hz),
+    )
+    sos = signal.zpk2sos(*signal.bilinear_zpk(*analog, fs=0.5))
     return Filter.from_sos(_invert_sos(sos) if gain_db < 0 else sos, sampling_rate_hz)
 
 

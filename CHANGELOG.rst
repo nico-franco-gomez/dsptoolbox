@@ -94,8 +94,8 @@ Bugfix
   `AssertionError` (e.g., for measurements at high sampling rates)
 - `filterbanks.get_peaking_filter_high_order` failed with ``ValueError: Array
   contains complex value with no matching conjugate`` for some broad filters
-  (e.g., 1 kHz, `q=0.71` and 40 dB at 44.1 kHz). The second-order sections are
-  now computed directly from the analog prototype
+  (e.g., 1 kHz, `q=0.71` and 40 dB at 44.1 kHz). Round-off is now
+  removed from the conjugate pairs of the analog prototype
 - `transforms.warp_filter` failed with a `TypeError` for every warping factor:
   the gain correction used the `WarpingFactor` instead of its numeric value
 - `room_acoustics.reverb_time` (and the bass ratio in `descriptors`): the
