@@ -126,6 +126,10 @@ Bugfix
 - `transfer_functions.trim_ir` could return an end after the last sample for
   impulse responses that stop before their decay is over. With automatic
   trimming, `room_acoustics.reverb_time` then failed with an `IndexError`
+- `room_acoustics.generate_synthetic_rir` failed with an `IndexError` for rooms
+  with one side much longer than another (e.g., 9 x 5 x 2.5 m): the most distant
+  image sources arrived after the end of the computed vector. With numba
+  installed, it wrote outside of the array instead, without an error
 - Welch's method (spectra, cross-spectral matrix and
   `transfer_functions.compute_transfer_function`) no longer averages a last
   frame that is filled up with zeros. It lowered the level (by 0.25 dB with 8

@@ -292,6 +292,35 @@ class TestRoomAcousticsModule:
             max_order=4,
         )
 
+    @pytest.mark.parametrize("dimensions", [(9, 5, 2.5), (2.4, 3, 30)])
+    def test_generate_synthetic_rir_long_room(self, dimensions, monkeypatch):
+        # Images along the longest side arrive much later than the
+        # reverberation time: they must fit into the computed vector
+        from dsptoolbox.room_acoustics import _room_acoustics as backend
+
+        dimensions = np.array(dimensions, dtype=float)
+        room = dsp.room_acoustics.ShoeboxRoom(dimensions, t60_s=0.2)
+        parameters = (
+            dimensions,
+            room.absorption_coefficient,
+            0.2 * dimensions,
+            0.7 * dimensions,
+            room.t60_s,
+            None,
+            16000,
+        )
+        rir = backend._generate_rir(*parameters)
+        monkeypatch.setattr(backend, "_generate_rir_numba_backend", None)
+        # Without numba, an index out of bounds raises an error
+        np.testing.assert_allclose(backend._generate_rir(*parameters), rir)
+
+        direct = int(np.linalg.norm(0.5 * dimensions) / 343 * 16000 + 0.5)
+        assert np.flatnonzero(rir)[0] == direct
+        output = dsp.room_acoustics.generate_synthetic_rir(
+            room, 0.2 * dimensions, 0.7 * dimensions, 16000, 0.25
+        )
+        np.testing.assert_allclose(output.time_data[:, 0], rir[:4000])
+
     def test_shoebox_room(self):
         r = dsp.room_acoustics.ShoeboxRoom([3, 4, 5], t60_s=0.6)
         r.get_mixing_time()

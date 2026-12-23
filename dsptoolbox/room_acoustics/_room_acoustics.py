@@ -303,9 +303,6 @@ def _generate_rir(
     if mo is not None:
         limit = min(limit, mo)
 
-    # Initialize empty vector
-    rir_vec = np.zeros(int(t_max * 5 * sr))
-
     # Vectorized computation of nested sums U (Eq. 2)
     u_vectors = np.array(
         [
@@ -323,6 +320,15 @@ def _generate_rir(
     # Precompute terms that do not depend on the reflection cell. Processing
     # the cells in batches keeps the temporary distance arrays bounded.
     source_terms = (1 - 2 * u_vectors) * s_pos - r_pos
+
+    # The order is the same in all directions, so the images along the longest
+    # side can arrive long after `t_max`: the vector must reach to the farthest
+    # one. (The numba backend does not check its bounds)
+    max_distance = np.linalg.norm(
+        np.max(np.abs(source_terms), axis=0) + 2 * limit * room_dim
+    )
+    rir_vec = np.zeros(int(max_distance * sr / c + 0.5) + 1)
+
     reflection_vectors = np.stack(
         np.meshgrid(
             np.arange(-limit, limit + 1),
