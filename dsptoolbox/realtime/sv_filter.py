@@ -3,11 +3,11 @@ State variable filter topology-Preserving (trapezoidal integrators)
 2-Pole multimode filter
 """
 
-from typing import Self
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Self
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import NDArray
 
 from ..classes.multibandsignal import MultiBandSignal
@@ -15,6 +15,10 @@ from ..classes.signal import Signal
 from ..generators import dirac
 from ..standard.enums import MagnitudeNormalization, SpectrumMethod
 from .realtime_filter import RealtimeFilter
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 class StateVariableFilter(RealtimeFilter[tuple[float, float, float, float]]):

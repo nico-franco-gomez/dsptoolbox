@@ -2,17 +2,17 @@
 Contains Filter class
 """
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from copy import deepcopy
 from fractions import Fraction
 from pickle import HIGHEST_PROTOCOL, dump
-from typing import Any, Literal, Self, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, overload
 from warnings import warn
 
 import numpy as np
 import scipy.signal as sig
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import ArrayLike, NDArray
 
 from ..helpers.gain_and_level import from_db, to_db
@@ -43,6 +43,10 @@ from .filter_helpers import (
 from .impulse_response import ImpulseResponse
 from .plots import _zp_plot
 from .signal import Signal
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 _UNIT_CIRCLE_TOL = 1e-12
 """Poles and zeros closer than this to the unit circle count as on it."""
@@ -106,7 +110,7 @@ class Filter:
         filter_design_method: IirDesignMethod = IirDesignMethod.Butterworth,
         passband_ripple_db: float | None = None,
         stopband_attenuation_db: float | None = None,
-    ) -> "Filter":
+    ) -> Filter:
         """Return an IIR filter using `scipy.signal.iirfilter`. IIR filters are
         always implemented as SOS by default.
 
@@ -156,7 +160,7 @@ class Filter:
         gain_db: float,
         q: float,
         sampling_rate_hz: int,
-    ) -> "Filter":
+    ) -> Filter:
         """Return a biquad filter according to [1].
 
         Parameters
@@ -201,7 +205,7 @@ class Filter:
         type_of_pass: FilterPassType,
         sampling_rate_hz: int,
         window: WindowType = Window.Hamming,
-    ) -> "Filter":
+    ) -> Filter:
         """Design an FIR filter using `scipy.signal.firwin`.
 
         Parameters
@@ -247,7 +251,7 @@ class Filter:
         b: ArrayLike,
         a: ArrayLike,
         sampling_rate_hz: int,
-    ) -> "Filter":
+    ) -> Filter:
         """Create a filter from some b (numerator) and a (denominator)
         coefficients.
 
@@ -271,7 +275,7 @@ class Filter:
     def from_sos(
         sos: NDArray[np.float64],
         sampling_rate_hz: int,
-    ) -> "Filter":
+    ) -> Filter:
         """Create a filter from second-order sections.
 
         Parameters
@@ -294,7 +298,7 @@ class Filter:
         p: NDArray[np.complex128] | NDArray[np.float64],
         k: float,
         sampling_rate_hz: int,
-    ) -> "Filter":
+    ) -> Filter:
         """Create a filter from zero-pole representation.
 
         Parameters
@@ -316,7 +320,7 @@ class Filter:
         return Filter(sampling_rate_hz, {FilterCoefficientsType.Zpk: [z, p, k]})
 
     @staticmethod
-    def fir_from_file(path: str, channel: int = 0) -> "Filter":
+    def fir_from_file(path: str, channel: int = 0) -> Filter:
         """Read an FIR filter from an audio file.
 
         Parameters
@@ -336,7 +340,7 @@ class Filter:
         return Filter.from_ba(ir.time_data[:, channel], [1.0], ir.sampling_rate_hz)
 
     # ================
-    def initialize_zi(self, number_of_channels: int = 1) -> "Filter":
+    def initialize_zi(self, number_of_channels: int = 1) -> Filter:
         """Initializes zi for steady-state filtering. The number of parallel
         zi's can be defined externally.
 
@@ -542,7 +546,7 @@ class Filter:
             )
         return np.roots(coeff) if len(coeff) > 1 else np.zeros(0, dtype=np.complex128)
 
-    def get_inverse(self) -> "Filter":
+    def get_inverse(self) -> Filter:
         """Return the inverse filter `1 / H(z)` (numerator and denominator
         swapped).
 
@@ -1457,7 +1461,7 @@ class Filter:
         """
         return deepcopy(self)
 
-    def apply_gain(self, gain_db: float | NDArray[np.float64]) -> "Filter":
+    def apply_gain(self, gain_db: float | NDArray[np.float64]) -> Filter:
         """Return a copy of the filter with gain applied.
 
         Parameters
@@ -1488,7 +1492,7 @@ class Filter:
             filt.ba = [ba[0] * gain_linear, ba[1]]
         return filt
 
-    def resample_filter(self, new_sampling_rate_hz: int) -> "Filter":
+    def resample_filter(self, new_sampling_rate_hz: int) -> Filter:
         """Return a copy of the filter resampled by mapping its zpk
         representation to the s-plane and reapplying the bilinear transform
         to the new sampling rate. This approach can deliver satisfactory

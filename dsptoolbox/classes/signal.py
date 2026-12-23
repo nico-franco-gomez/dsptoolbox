@@ -2,6 +2,8 @@
 Signal class
 """
 
+from __future__ import annotations
+
 from collections.abc import Iterator
 from copy import deepcopy
 from fractions import Fraction
@@ -11,8 +13,6 @@ from warnings import warn
 
 import numpy as np
 import soundfile as sf
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import ArrayLike, NDArray
 from scipy.fft import next_fast_len, rfft
 from scipy.signal import oaconvolve, resample_poly
@@ -59,6 +59,10 @@ from ..standard.enums import (
 from ..standard.parameters import SpectrogramParameters, SpectrumParameters
 from ._multichannel_data import MultichannelData
 from .plots import _csm_plot
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 # Dynamic range used when converting a momentary level to dB, so that silence
 # does not become -inf
@@ -143,7 +147,7 @@ class Signal(MultichannelData):
         path: str,
         constrain_amplitude: bool = False,
         activate_cache: bool = False,
-    ) -> "Signal":
+    ) -> Signal:
         """Create a signal from a path to a wav or flac audio file.
 
         Parameters
@@ -179,7 +183,7 @@ class Signal(MultichannelData):
         sampling_rate_hz: int,
         constrain_amplitude: bool = False,
         activate_cache: bool = False,
-    ) -> "Signal":
+    ) -> Signal:
         """Create a signal from an array of PCM samples.
 
         Parameters
@@ -1932,7 +1936,7 @@ class Signal(MultichannelData):
 
     def trim_with_level_threshold(
         self, threshold_db: float, at_start: bool = True, at_end: bool = True
-    ) -> tuple["Signal", int, int]:
+    ) -> tuple[Signal, int, int]:
         """Return a copy of the signal trimmed by discarding the edge
         samples below a certain threshold.
 
@@ -2184,7 +2188,7 @@ class Signal(MultichannelData):
         self,
         triangular_distribution: bool = True,
         epsilon: float = float(np.finfo(np.float16).smallest_subnormal),
-        noise_shaping_filterbank: "FilterBank | None" = None,
+        noise_shaping_filterbank: FilterBank | None = None,
         truncate: bool = False,
         rng: RngLike = None,
     ) -> Self:
@@ -2268,10 +2272,10 @@ class Signal(MultichannelData):
         threshold_dbfs: float = -20,
         channel: int = 0,
         relative_to_peak: bool = True,
-        pre_filter: "Filter | None" = None,
+        pre_filter: Filter | None = None,
         attack_time_ms: float = 1,
         release_time_ms: float = 25,
-    ) -> tuple["Signal", dict]:
+    ) -> tuple[Signal, dict]:
         """This is a simple signal activity detector that uses a power
         threshold. It can be used relative to the signal's peak value or
         absolute. It is only applicable to one channel of the signal. This
@@ -2394,12 +2398,12 @@ class Signal(MultichannelData):
 
     def spectral_difference(
         self,
-        other: "Signal | Spectrum",
+        other: Signal | Spectrum,
         octave_fraction_smoothing: float = 0.0,
         energy_normalization: bool = True,
         complex: bool = False,
         dynamic_range_db: float | None = 100.0,
-    ) -> "Spectrum":
+    ) -> Spectrum:
         """Compute the spectral difference between this and another signal
         or spectrum. Their number of channels must match. It is computed as
         `self / other`.
@@ -2646,7 +2650,7 @@ class Signal(MultichannelData):
 
     def append_signals(
         self,
-        others: list["Signal"],
+        others: list[Signal],
         allow_padding_trimming: bool = True,
         at_end: bool = True,
     ) -> Self:

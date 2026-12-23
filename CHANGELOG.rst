@@ -67,6 +67,12 @@ Added
 
 Bugfix
 ~~~~~~
+- ``import dsptoolbox`` no longer loads matplotlib and seaborn: they are only
+  loaded with the first plot. This saves the import time, above all on a new
+  computer, where matplotlib first looks for all fonts. The default plotting
+  style is also applied with the first plot, and keeps settings that were
+  changed before. Call `plots.use_default_style()` to have it earlier, e.g.,
+  for figures that are created with matplotlib and passed as `ax`
 - `transforms.cwt(..., synchrosqueezed=True)` (Python and Rust): high
   frequencies appeared too low (12 kHz at 7.6 kHz for 48 kHz), since the
   instantaneous frequency came from central differences. It now comes from the

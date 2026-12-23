@@ -2,11 +2,12 @@
 Backend for the effects module
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import NDArray
 
 from ..helpers.rng import RngLike, _get_rng
@@ -14,6 +15,10 @@ from ..helpers.smoothing import _get_smoothing_factor_ema
 from ..plots import general_plot
 from ..tools import from_db
 from .enums import Waveform
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 # ========= Distortion ========================================================

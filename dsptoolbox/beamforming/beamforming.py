@@ -2,15 +2,13 @@
 Beamforming classes and functions
 """
 
+from __future__ import annotations
+
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from warnings import warn
 
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
-from mpl_toolkits.mplot3d import Axes3D
 from numpy.typing import NDArray
 from scipy.integrate import simpson
 
@@ -22,8 +20,13 @@ from ..helpers.other import (
     find_nearest_points_index_in_vector,
 )
 from ..plots import general_matrix_plot
+from ..plots._style import _get_pyplot
 from ._beamforming import BasePoints, _clean_sc_deconvolve
 from .enums import SpatialDimension, SteeringVectorType
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 nxs = np.newaxis
 
@@ -711,7 +714,11 @@ class BaseBeamformer:
             Axes.
 
         """
-        fig, ax = plt.subplots(1, 1, figsize=(8, 5), subplot_kw={"projection": "3d"})
+        from mpl_toolkits.mplot3d import Axes3D
+
+        fig, ax = _get_pyplot().subplots(
+            1, 1, figsize=(8, 5), subplot_kw={"projection": "3d"}
+        )
         assert isinstance(ax, Axes3D)
         ax.scatter(
             self.mics.coordinates[:, 0],

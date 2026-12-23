@@ -1,13 +1,13 @@
 """Linkwitz-Riley crossover filterbank implementation."""
 
+from __future__ import annotations
+
 from copy import deepcopy
 from pickle import HIGHEST_PROTOCOL, dump
-from typing import Literal, Self, overload
+from typing import TYPE_CHECKING, Literal, Self, overload
 from warnings import warn
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import ArrayLike, NDArray
 from scipy.signal import bilinear, butter, sosfilt, sosfilt_zi, sosfiltfilt, tf2sos
 
@@ -23,6 +23,10 @@ from ..standard.enums import (
     SpectrumMethod,
     SpectrumScaling,
 )
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 class LRFilterBank:
@@ -703,6 +707,7 @@ class LRFilterBank:
 
         """
         return deepcopy(self)
+
 
 def _get_2nd_order_linkwitz_riley(
     f0: float, sampling_rate_hz: int

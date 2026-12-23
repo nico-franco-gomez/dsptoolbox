@@ -1,12 +1,12 @@
+from __future__ import annotations
+
 from collections.abc import Iterator
 from copy import deepcopy
 from pickle import HIGHEST_PROTOCOL, dump
-from typing import Literal, Self, overload
+from typing import TYPE_CHECKING, Literal, Self, overload
 from warnings import warn
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import ArrayLike, NDArray
 from scipy.signal import convolve
 
@@ -27,6 +27,10 @@ from .filter_helpers import _filterbank_on_signal
 from .impulse_response import ImpulseResponse
 from .multibandsignal import MultiBandSignal
 from .signal import Signal
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 class FilterBank:
@@ -77,7 +81,7 @@ class FilterBank:
         self.info: dict = info
 
     @staticmethod
-    def firs_from_file(path: str) -> "FilterBank":
+    def firs_from_file(path: str) -> FilterBank:
         """Read an audio file and return each channel as an FIR filter in a
         FilterBank.
 
@@ -1103,7 +1107,7 @@ class FilterBank:
             )
         return Filter.from_sos(sos, filts[0].sampling_rate_hz)
 
-    def append_filterbanks(self, others: list["FilterBank"]) -> Self:
+    def append_filterbanks(self, others: list[FilterBank]) -> Self:
         """Return a copy of the filter bank with the filters of other filter
         banks appended.
 

@@ -2,15 +2,20 @@
 Backend for beamforming module
 """
 
-import matplotlib.pyplot as plt
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
-from mpl_toolkits.mplot3d import Axes3D
 from numpy.typing import NDArray
 
 from ..helpers.other import _euclidean_distance_matrix
+from ..plots._style import _get_pyplot
 from .enums import PointsProjection
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 class BasePoints:
@@ -128,7 +133,9 @@ class BasePoints:
 
         """
         threed = self.ndim == 3 or projection == PointsProjection.ThreeDimensional
-        fig, ax = plt.subplots(
+        from mpl_toolkits.mplot3d import Axes3D
+
+        fig, ax = _get_pyplot().subplots(
             1, 1, figsize=(7, 5), subplot_kw={"projection": "3d" if threed else None}
         )
         if threed:

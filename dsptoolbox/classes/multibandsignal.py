@@ -1,12 +1,12 @@
+from __future__ import annotations
+
 from collections.abc import Iterator
 from copy import deepcopy
 from pickle import HIGHEST_PROTOCOL, dump
-from typing import Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 from warnings import warn
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy import array, atleast_1d, complex128, unique, zeros
 from numpy.typing import ArrayLike, NDArray
 
@@ -14,6 +14,10 @@ from ..helpers.other import _check_path_format
 from ..standard.enums import FadeType
 from ._multichannel_data import MultichannelData
 from .signal import Signal
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 class MultiBandSignal(MultichannelData):
@@ -387,7 +391,7 @@ class MultiBandSignal(MultichannelData):
         """
         return cast(Self, self.pop_band(index)[0])
 
-    def pop_band(self, index: int | None = None) -> tuple["MultiBandSignal", Signal]:
+    def pop_band(self, index: int | None = None) -> tuple[MultiBandSignal, Signal]:
         """Return a copy of the `MultiBandSignal` with a band removed,
         together with the removed band.
 
@@ -747,7 +751,7 @@ class MultiBandSignal(MultichannelData):
 
     def trim_with_level_threshold(
         self, threshold_db: float, at_start: bool = True, at_end: bool = True
-    ) -> tuple["MultiBandSignal", int, int]:
+    ) -> tuple[MultiBandSignal, int, int]:
         """Return a copy trimmed by discarding the edge samples below a
         certain threshold. The trimming boundaries are taken from the band
         with the earliest start and the latest end, so that every band is
@@ -1082,7 +1086,7 @@ class MultiBandSignal(MultichannelData):
 
     def append_signals(
         self,
-        others: list["MultiBandSignal"],
+        others: list[MultiBandSignal],
         allow_padding_trimming: bool = True,
         at_end: bool = True,
     ) -> Self:

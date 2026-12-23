@@ -1,10 +1,10 @@
+from __future__ import annotations
+
 from copy import deepcopy
 from pickle import HIGHEST_PROTOCOL, dump
-from typing import Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import ArrayLike, NDArray
 from scipy import interpolate as int_sci
 from scipy.integrate import trapezoid
@@ -33,6 +33,10 @@ from ._multichannel_data import MultichannelData
 from .filter import Filter
 from .filterbank import FilterBank
 from .signal import Signal
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 class Spectrum(MultichannelData):
@@ -64,7 +68,7 @@ class Spectrum(MultichannelData):
         self._set_interpolator_parameters()
 
     @staticmethod
-    def from_signal(sig: Signal, complex: bool = False) -> "Spectrum":
+    def from_signal(sig: Signal, complex: bool = False) -> Spectrum:
         """Instantiate from the spectrum of a signal. It can be complex or not.
         The spectrum is always generated with the `Signal.get_spectrum()`
         method without changing its parameters.
@@ -103,7 +107,7 @@ class Spectrum(MultichannelData):
         frequency_vector_hz: NDArray[np.float64],
         filt: Filter,
         complex: bool = False,
-    ) -> "Spectrum":
+    ) -> Spectrum:
         """Obtain spectrum from computing the filter transfer function.
 
         Parameters
@@ -126,7 +130,7 @@ class Spectrum(MultichannelData):
         filter_bank: FilterBank,
         mode: FilterBankMode,
         complex: bool = False,
-    ) -> "Spectrum":
+    ) -> Spectrum:
         """Obtain spectrum from computing the transfer function of a filter
         bank.
 
@@ -965,7 +969,7 @@ class Spectrum(MultichannelData):
 
     def spectral_difference(
         self,
-        other: "Signal | Spectrum",
+        other: Signal | Spectrum,
         octave_fraction_smoothing: float = 0.0,
         energy_normalization: bool = True,
         complex: bool = False,
@@ -1039,7 +1043,7 @@ class Spectrum(MultichannelData):
         return inp1
 
     def append_spectra(
-        self, others: list["Spectrum"], complex_if_available: bool = True
+        self, others: list[Spectrum], complex_if_available: bool = True
     ) -> Self:
         """Return a new spectrum joining this and other spectra by
         appending their channels.

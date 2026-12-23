@@ -10,9 +10,10 @@ results can be drawn onto the same axes.
 - `general_plot_two_axes()`
 - `general_subplots_line()`
 - `show()`
-- `use_default_style()`: opt into the seaborn styling used for the plots in
-  the documentation. Importing this library does not change matplotlib's
-  global settings.
+- `use_default_style()`: the seaborn styling of the plots in the documentation.
+  It is applied to matplotlib's global settings with the first plot of this
+  library, unless they were changed before. Importing this library neither
+  loads matplotlib nor changes its settings.
 
 """
 
@@ -33,5 +34,3 @@ __all__ = [
     "show",
     "use_default_style",
 ]
-
-use_default_style()

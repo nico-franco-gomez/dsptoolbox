@@ -1,12 +1,10 @@
 """Here are methods considered as somewhat special or less common."""
 
-from typing import Any
+from __future__ import annotations
 
-import matplotlib.pyplot as plt
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
-from mpl_toolkits.mplot3d import Axes3D
 from numpy.typing import ArrayLike, NDArray
 from scipy.fft import dct
 from scipy.signal import lfilter, oaconvolve, resample_poly
@@ -26,6 +24,7 @@ from ..helpers.other import (
 )
 from ..helpers.rng import RngLike, _get_rng
 from ..plots import general_matrix_plot
+from ..plots._style import _get_pyplot
 from ..room_acoustics._room_acoustics import _find_ir_start
 from ..standard._framed_signal_representation import (
     _get_framed_signal,
@@ -51,6 +50,10 @@ from ..transforms._transforms import (
     _synchrosqueezed_cwt,
     _warp_time_series,
 )
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 def cepstrum(
@@ -188,8 +191,8 @@ def log_mel_spectrogram(
         NDArray[np.float64],
         NDArray[np.float64],
         NDArray[np.float64],
-        plt.Figure,
-        plt.Axes,
+        Figure,
+        Axes,
     ]
 ):
     """Returns the log mel spectrogram of the specific signal and channel.
@@ -382,7 +385,9 @@ def plot_waterfall(
     t, f, stft = sig.get_spectrogram()
 
     amplitude_scaling = sig.spectrum_scaling.is_amplitude_scaling()
-    fig, ax = plt.subplots(figsize=(10, 8), subplot_kw=dict(projection="3d"))
+    from mpl_toolkits.mplot3d import Axes3D
+
+    fig, ax = _get_pyplot().subplots(figsize=(10, 8), subplot_kw=dict(projection="3d"))
     assert isinstance(ax, Axes3D)
     tt: NDArray[Any]
     ff: NDArray[Any]
@@ -412,8 +417,8 @@ def mfcc(
         NDArray[np.float64],
         NDArray[np.float64],
         NDArray[np.float64],
-        plt.Figure,
-        plt.Axes,
+        Figure,
+        Axes,
     ]
 ):
     """Mel-frequency cepstral coefficients for a windowed signal are computed
@@ -633,8 +638,8 @@ def chroma_stft(
         NDArray[np.float64],
         NDArray[np.float64],
         NDArray[np.float64],
-        plt.Figure,
-        plt.Axes,
+        Figure,
+        Axes,
     ]
 ):
     """This computes the Chroma Features and Pitch STFT. See [1] for details.
@@ -702,7 +707,7 @@ def chroma_stft(
     chroma_stft = np.log(1 + compression * chroma_stft)
 
     if plot_channel != -1:
-        fig, ax = plt.subplots(1, 1)
+        fig, ax = _get_pyplot().subplots(1, 1)
         image = ax.imshow(chroma_stft[..., plot_channel], aspect="auto", origin="lower")
         ax.set_yticks(
             np.arange(12),

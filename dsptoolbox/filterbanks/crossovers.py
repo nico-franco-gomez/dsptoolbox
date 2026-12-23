@@ -1,11 +1,11 @@
 """Crossover filterbank design and processing."""
 
-from typing import Literal, overload
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Literal, overload
 from warnings import warn
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import ArrayLike
 
 from ..classes import Filter, FilterBank, MultiBandSignal, Signal
@@ -19,6 +19,10 @@ from ..standard.enums import (
     SpectrumMethod,
 )
 from .linkwitz_riley import LRFilterBank
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 class BaseCrossover(FilterBank):
