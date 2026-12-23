@@ -40,6 +40,7 @@ from .filter_helpers import (
     _group_delay_filter,
     _impulse,
 )
+from .high_order_eq import _high_order_eq_sos
 from .impulse_response import ImpulseResponse
 from .plots import _zp_plot
 from .signal import Signal
@@ -197,6 +198,107 @@ class Filter:
                 )
             },
         )
+
+    @staticmethod
+    def high_order_eq(
+        eq_type: BiquadEqType,
+        order: int,
+        frequency_hz: float,
+        gain_db: float,
+        q: float,
+        sampling_rate_hz: int,
+        filter_design_method: IirDesignMethod = IirDesignMethod.Butterworth,
+        passband_ripple_db: float | None = None,
+        stopband_ripple_db: float | None = None,
+    ) -> Filter:
+        """Return a minimum-phase peaking or shelving equalizer of any order from
+        an analog prototype [1], [2]. It is always implemented as SOS.
+
+        Parameters
+        ----------
+        eq_type : BiquadEqType
+            EQ type: `Peaking`, `Lowshelf` or `Highshelf`. See `iir_filter` and
+            `biquad` for the others.
+        order : int
+            Order of the analog prototype. The slopes get steeper with it. A
+            shelving filter has this order, a peaking filter twice this order
+            (one slope on each side).
+        frequency_hz : float
+            Center frequency of a peaking filter, or corner frequency of a
+            shelving filter, where its gain is half of `gain_db` (in dB).
+        gain_db : float
+            Gain in dB, positive or negative. A cut is the exact inverse of the
+            boost with the same absolute gain. With 0 dB, the filter does
+            nothing.
+        q : float
+            Quality factor. For peaking filters, it sets the bandwidth between
+            the frequencies with half of the gain (in dB). For shelving
+            filters, ``1/sqrt(2)`` leaves the design as it is. Higher values
+            make the slope steeper with an overshoot on both sides, lower values
+            make it broader. It has no effect on shelving filters with an order
+            of 1. See Notes.
+        sampling_rate_hz : int
+            Sampling rate in Hz.
+        filter_design_method : IirDesignMethod, optional
+            Analog prototype to use. Default: Butterworth.
+        passband_ripple_db : float, None, optional
+            Ripple in dB of the peak or shelf, required for Chebyshev1 and
+            Elliptic. Must be between 0 dB and half of the absolute `gain_db`.
+            Default: None.
+        stopband_ripple_db : float, None, optional
+            Ripple in dB where the filter should have no gain, required for
+            Chebyshev2 and Elliptic. Must be between 0 dB and half of the
+            absolute `gain_db`. Default: None.
+
+        Returns
+        -------
+        Filter
+
+        Notes
+        -----
+        - With Butterworth designs, peaking filters of ``order=1`` and shelving
+          filters of ``order=2`` are the ones of `biquad` with the same `q`.
+        - A shelving filter of high order consists of sections with fixed quality
+          factors. `q` scales the highest one by ``q * sqrt(2)``. In this way,
+          the overshoot of a Butterworth design hardly depends on its order.
+        - Designs of even order end at the limit of their ripple: the shelf, or
+          the center of the peak, of Chebyshev1 and Elliptic is
+          `passband_ripple_db` below the gain. Chebyshev2 and Elliptic have
+          `stopband_ripple_db` instead of 0 dB far away from it. (For a boost;
+          a cut has the opposite signs).
+        - Very steep designs (above all elliptic ones of high order) can exceed
+          the precision of the coefficients. There is a warning if the filter is
+          unstable.
+
+        References
+        ----------
+        - [1]: S. J. Orfanidis, High-Order Digital Parametric Equalizer Design.
+          Journal of the Audio Engineering Society 53(11). 2005.
+        - [2]: M. Holters, U. Zoelzer. Parametric Higher-Order Shelving Filters.
+          EUSIPCO 2006.
+
+        """
+        filt = Filter.from_sos(
+            _high_order_eq_sos(
+                eq_type,
+                order,
+                frequency_hz,
+                gain_db,
+                q,
+                sampling_rate_hz,
+                filter_design_method,
+                passband_ripple_db,
+                stopband_ripple_db,
+            ),
+            sampling_rate_hz,
+        )
+        if not filt.is_stable:
+            warn(
+                "The equalizer is too steep for the precision of its coefficients "
+                + "and unstable. Use a lower order, quality factor or ripple",
+                stacklevel=2,
+            )
+        return filt
 
     @staticmethod
     def fir_filter(
