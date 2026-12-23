@@ -1,6 +1,6 @@
 """Backend for special module."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 import numpy as np
 from numpy.typing import NDArray
@@ -8,18 +8,18 @@ from scipy.signal import get_window, lfilter
 
 _laguerre_rust: Callable | None
 _warp_time_series_rust: Callable | None
-_squeeze_scalogram_rust: Callable | None
+_squeeze_scale_rust: Callable | None
 _morlet_wavelet_rust: Callable | None
 try:
     from .._rust import morlet_wavelet as _morlet_wavelet_rust  # noqa: I001
     from .._rust import laguerre as _laguerre_rust  # noqa: I001
     from .._rust import warp_time_series as _warp_time_series_rust  # noqa: I001
-    from .._rust import squeeze_scalogram as _squeeze_scalogram_rust  # noqa: I001
+    from .._rust import squeeze_scale as _squeeze_scale_rust  # noqa: I001
 except ImportError:
     _morlet_wavelet_rust = None
     _laguerre_rust = None
     _warp_time_series_rust = None
-    _squeeze_scalogram_rust = None
+    _squeeze_scale_rust = None
 
 
 def _pitch2frequency(tuning_a_hz: float = 440.0) -> NDArray[np.float64]:
@@ -258,41 +258,88 @@ def _morlet_wavelet_python(
     return accumulator
 
 
-def _squeeze_scalogram_python(
-    scalogram: NDArray[np.complex128],
-    freqs: NDArray[np.float64],
-    fs: int,
-    delta_w: float = 0.05,
-    apply_frequency_normalization: bool = False,
-    gradient: NDArray[np.complex128] | None = None,
-) -> NDArray[np.complex128]:
-    """Synchrosqueeze a scalogram.
+def _squeeze_scale_python(
+    sync: NDArray[np.complex128],
+    scale: NDArray[np.complex128],
+    edges: NDArray[np.float64],
+    delay: float,
+    weight: float,
+) -> None:
+    """Add one scale of the CWT to a synchrosqueezed scalogram, in place: at
+    every time sample, its value goes to the frequency at which its phase turns.
 
     Parameters
     ----------
-    scalogram : NDArray[np.float64]
-        Complex scalogram from the CWT with shape (frequency, time sample,
-        channel).
+    sync : NDArray[np.complex128]
+        Synchrosqueezed scalogram with shape (frequency, time sample, channel).
+    scale : NDArray[np.complex128]
+        Complex values of the scale with shape (time sample, channel). At least
+        two time samples are needed.
+    edges : NDArray[np.float64]
+        Limits between the frequencies of `sync`, including the outer ones, in
+        radians per sample and ascending.
+    delay : float
+        Time in samples by which the values are late.
+    weight : float
+        Factor for the values.
+
+    Notes
+    -----
+    - The instantaneous frequency is the phase step between neighbouring
+      samples, which is exact up to the Nyquist frequency. (A central
+      difference of the scalogram would give fs/(2 pi) * sin(2 pi f / fs).)
+    - Values with a frequency beyond the outer limits are dropped.
+
+    """
+    steps = scale[1:] * np.conj(scale[:-1])
+    # Mean direction of the steps before and after every sample
+    turns = np.zeros_like(scale)
+    turns[1:] += steps
+    turns[:-1] += steps
+    phase = np.angle(turns)
+
+    valid = (phase >= edges[0]) & (phase < edges[-1])
+    valid &= scale.real**2 + scale.imag**2 > 1e-40
+    times, channels = np.nonzero(valid)
+    phase = phase[valid]
+    target = np.searchsorted(edges, phase, side="right") - 1
+    sync[target, times, channels] += weight * scale[valid] * np.exp(-1j * phase * delay)
+
+
+def _synchrosqueezed_cwt(
+    scales: Iterable[NDArray[np.complex128]],
+    shape: tuple[int, int],
+    freqs: NDArray[np.float64],
+    fs: float,
+    wavelet: Wavelet | MorletWavelet,
+    apply_frequency_normalization: bool = False,
+) -> NDArray[np.complex128]:
+    """Synchrosqueeze a CWT scale by scale, preferring the Rust implementation.
+
+    Parameters
+    ----------
+    scales : Iterable[NDArray[np.complex128]]
+        For each frequency, the complex values of the CWT with shape (time
+        sample, channel) and `mode="same"`. The wavelets must have been
+        normalized by the sum of their magnitude.
+    shape : tuple[int, int]
+        Shape of each scale.
     freqs : NDArray[np.float64]
-        Frequency vector.
-    fs : int
+        Frequency vector in Hz, in any order but without repetitions.
+    fs : float
         Sampling rate in Hz.
-    delta_w : float, optional
-        Maximum relative difference in frequency allowed in the phase
-        transform for taking summing the result of the scalogram. If it's
-        too small, it might lead to significant energy leaks. Default: 0.05.
+    wavelet : `Wavelet` or `MorletWavelet`
+        Wavelet of the scalogram.
     apply_frequency_normalization : bool, optional
-        When `True`, each scale is scaled by taking into account the
-        normalization as shown in Eq. (2.4) of [1]. `False` does not apply
-        any normalization. Default: `False`.
-    gradient : NDArray[np.complex128], None, optional
-        The gradient of the complex scalogram. Pass None to be computed on-demand.
-        Default: None.
+        When `True`, the result is the density over angular frequency
+        according to Eq. (2.4) of [1]. When `False`, a sinusoid has the same
+        level as in the scalogram without squeezing. Default: `False`.
 
     Returns
     -------
-    sync : NDArray[np.float64]
-        Synchrosqueezed scalogram.
+    sync : NDArray[np.complex128]
+        Synchrosqueezed scalogram with shape (frequency, time sample,
+        channel).
 
     References
     ----------
@@ -302,70 +349,64 @@ def _squeeze_scalogram_python(
       wavelet transforms: An empirical mode decomposition-like tool. 2011.
 
     """
-    scalpow = np.abs(scalogram) ** 2
-    inds = scalpow > 1e-40
+    assert shape[0] > 1, "Synchrosqueezing needs at least two time samples"
+    freqs = np.asarray(freqs, dtype=np.float64)
+    order = np.argsort(freqs)
+    f = freqs[order]
+    assert np.all(np.diff(f) > 0), "Frequencies must not be repeated"
 
-    # Phase Transform
-    if gradient is None:
-        gradient = np.gradient(scalogram, axis=1, edge_order=2)
-    ph = gradient.copy()
-    ph[~inds] = 0
-    # Since only imaginary part needed -> computation could be improved
-    ph[inds] = (ph[inds] / scalogram[inds]).imag / 2 / np.pi
-    # Prune imaginary part
-    ph = np.abs(ph.real)
-    ph *= fs  # Scale to represent physical frequencies
-
-    # Normalization factor
-    if apply_frequency_normalization:
-        normalizations = 1 / (freqs / fs)  # Scales
-        normalizations **= -3 / 2
-
-    # Thresholds
-    delta_f = delta_w * freqs
-
-    sync = np.zeros_like(scalogram)
-    for ch in range(ph.shape[2]):
-        for t in np.arange(ph.shape[1]):
-            for f in range(ph.shape[0]):
-                diff = np.abs(freqs - ph[f, t, ch])
-                ind = np.argmin(diff)
-                if diff[ind] > delta_f[f]:
-                    continue
-                if apply_frequency_normalization:
-                    sync[ind, t, ch] += scalogram[f, t, ch] * normalizations[f]
-                    continue
-
-                sync[ind, t, ch] += scalogram[f, t, ch]
-    return sync
-
-
-def _squeeze_scalogram(
-    scalogram: NDArray[np.complex128],
-    freqs: NDArray[np.float64],
-    fs: int,
-    delta_w: float = 0.05,
-    apply_frequency_normalization: bool = False,
-) -> NDArray[np.complex128]:
-    """Synchrosqueeze a scalogram, preferring the Rust implementation."""
-    gradient = np.gradient(scalogram, axis=1, edge_order=2)
-    if _squeeze_scalogram_rust is not None:
-        return _squeeze_scalogram_rust(
-            scalogram,
-            freqs,
-            fs,
-            delta_w,
-            apply_frequency_normalization,
-            gradient,
+    # Limits halfway between the frequencies
+    if len(f) == 1:
+        edges = f[0] * np.array([0.95, 1.05])
+    else:
+        middle = (f[1:] + f[:-1]) / 2
+        edges = np.concatenate(
+            [[2 * f[0] - middle[0]], middle, [2 * f[-1] - middle[-1]]]
         )
-    return _squeeze_scalogram_python(
-        scalogram,
-        freqs,
-        fs,
-        delta_w,
-        apply_frequency_normalization,
-        gradient,
+
+    x, base = wavelet.get_base_wavelet()
+    f_center = wavelet.get_center_frequency()
+    if apply_frequency_normalization:
+        # W a^(-3/2) da / dw. The scalogram has the factor a^(-1/2) already
+        weights = np.zeros(len(f))
+        weights[order] = np.diff(edges) / f
+        divisor = 2 * np.pi * np.diff(edges)
+    else:
+        weights = np.ones(len(f))
+        divisor = _sum_of_scales(x, base, f_center, f)
+
+    squeeze = (
+        _squeeze_scale_python if _squeeze_scale_rust is None else _squeeze_scale_rust
     )
+    sync = np.zeros((len(f), *shape), dtype=np.complex128)
+    for frequency, weight, scale in zip(freqs, weights, scales, strict=True):
+        # The middle of the wavelet (x=0) lies between samples, at another
+        # place for every scale
+        stretch = f_center / frequency * fs
+        length = len(wavelet.get_wavelet(frequency, fs))
+        delay = (length - 1) // 2 + x[0] * stretch
+        scale = scale.astype(np.complex128, copy=False)
+        squeeze(sync, scale, edges * (2 * np.pi / fs), float(delay), float(weight))
+    sync /= divisor[:, None, None]
+    return sync if np.all(np.diff(order) == 1) else sync[np.argsort(order)]
+
+
+def _sum_of_scales(
+    x: NDArray[np.float64],
+    base: NDArray[np.complex128],
+    center_frequency: float,
+    freqs: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """What the wavelets of all frequencies together give for a complex
+    exponential with amplitude 1 at each of the frequencies."""
+    length = 2 ** int(np.ceil(np.log2(32 * len(base))))
+    response = np.abs(np.fft.fft(base, length)) / np.sum(np.abs(base))
+    f_response = np.arange(length) / length / (x[1] - x[0])
+    half = length // 2
+    ratios = freqs[:, None] / freqs[None, :]
+    return np.interp(
+        center_frequency * ratios, f_response[:half], response[:half], right=0.0
+    ).sum(axis=1)
 
 
 def _get_length_longest_wavelet(

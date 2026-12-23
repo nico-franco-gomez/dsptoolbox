@@ -301,40 +301,87 @@ class TestTransformsModule:
                 wavelet.get_wavelet(frequency, 8000), expected, rtol=1e-12, atol=1e-12
             )
 
-    def test_squeeze_scalogram_rust_backend_parity(self):
-        from dsptoolbox.transforms._transforms import _squeeze_scalogram_python
+    def test_squeeze_scale_rust_backend_parity(self):
+        from dsptoolbox.transforms._transforms import _squeeze_scale_python
 
         try:
-            from dsptoolbox._rust import squeeze_scalogram
+            from dsptoolbox._rust import squeeze_scale
         except ImportError:
             pytest.skip("Rust extension is not available")
 
-        freqs = np.linspace(100.0, 1200.0, 7)
+        rng = np.random.default_rng(0)
+        for n_frequencies, n_times in ((7, 2), (7, 3), (7, 31), (1, 31)):
+            edges = np.linspace(0.1, 3.0, n_frequencies + 1)
+            scale = rng.normal(size=(n_times, 2)) + 1j * rng.normal(size=(n_times, 2))
+            scale[1, 0] = 0.0
+            start = rng.normal(size=(n_frequencies, n_times, 2)) + 0j
+            expected, actual = start.copy(), start.copy()
+            _squeeze_scale_python(expected, scale, edges, 0.3, 1.7)
+            squeeze_scale(actual, scale, edges, 0.3, 1.7)
+            assert not np.allclose(expected, start) or n_times == 2
+            np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
-        for n_times in (3, 31):
-            rng = np.random.default_rng(n_times)
-            scalogram = (
-                rng.normal(size=(7, n_times, 2)) + 1j * rng.normal(size=(7, n_times, 2))
-            ).astype(np.complex128)
-            gradient = np.gradient(scalogram, axis=1, edge_order=2)
-            for apply_normalization in (False, True):
-                expected = _squeeze_scalogram_python(
-                    scalogram,
-                    freqs,
-                    8000,
-                    0.05,
-                    apply_normalization,
-                    gradient,
-                )
-                actual = squeeze_scalogram(
-                    scalogram,
-                    freqs,
-                    8000,
-                    0.05,
-                    apply_normalization,
-                    gradient,
-                )
-                np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+    @pytest.fixture(params=["rust", "python"])
+    def squeezing_backend(self, request, monkeypatch):
+        from dsptoolbox.transforms import _transforms
+
+        if request.param == "python":
+            monkeypatch.setattr(_transforms, "_squeeze_scale_rust", None)
+        elif _transforms._squeeze_scale_rust is None:
+            pytest.skip("Rust extension is not available")
+
+    @pytest.mark.parametrize("frequency", [300.0, 1000.0, 4000.0, 12000.0, 18000.0])
+    @pytest.mark.parametrize("bins_per_octave", [3, 12, 36])
+    def test_synchrosqueezed_tone(self, squeezing_backend, frequency, bins_per_octave):
+        """A tone moves to its own frequency (also close to Nyquist), with the
+        level that it has without synchrosqueezing, for any frequency grid."""
+        fs = 48_000
+        x = np.cos(2 * np.pi * frequency * np.arange(6000) / fs)
+        offsets = np.arange(-9 * bins_per_octave, 6 * bins_per_octave)
+        query_f = frequency * 2.0 ** (offsets / bins_per_octave)
+        query_f = query_f[(query_f > 100) & (query_f < 0.47 * fs)]
+        morlet = dsp.transforms.MorletWavelet(h=3)
+        sync = dsp.transforms.cwt(
+            dsp.Signal(None, x, fs), query_f, morlet, synchrosqueezed=True
+        )[:, 2800:3200, 0]
+        tone = np.argmin(np.abs(query_f - frequency))
+        assert np.all(np.argmax(np.abs(sync), axis=0) == tone)
+        # Close to Nyquist, the mirrored frequency of the real tone disturbs
+        # the widest wavelets, so that some of them end up right beside it
+        near = slice(max(tone - 1, 0), tone + 2)
+        level = np.abs(np.sum(sync[near], axis=0))
+        np.testing.assert_allclose(level, 0.5, rtol=0.02)
+        assert np.max(np.abs(np.delete(sync, near, axis=0)), initial=0) < 0.01
+
+    def test_synchrosqueezed_order_of_frequencies(self, squeezing_backend):
+        signal = self.speech.pad_trim(2000)
+        morlet = dsp.transforms.MorletWavelet(h=3)
+        query_f = np.geomspace(100, 3000, 40)
+        up = dsp.transforms.cwt(signal, query_f, morlet, synchrosqueezed=True)
+        down = dsp.transforms.cwt(signal, query_f[::-1], morlet, synchrosqueezed=True)
+        np.testing.assert_allclose(down[::-1], up, rtol=1e-12, atol=1e-15)
+
+    def test_synchrosqueezed_normalization(self, squeezing_backend):
+        """Eq. (2.4) is a density: its integral over angular frequency gives
+        the tone times a constant of the wavelet, for any frequency grid. The
+        constant is the integral of the wavelet's spectrum over ln(f)."""
+        fs = 16_000
+        x = np.cos(2 * np.pi * 1000.0 * np.arange(4000) / fs)
+        morlet = dsp.transforms.MorletWavelet(h=3)
+        log_f = np.linspace(np.log(0.05), np.log(20), 20_000)
+        spectrum = np.exp(-(np.pi**2) * morlet.b * (np.exp(log_f) - 1) ** 2)
+        expected = 0.5 * np.trapezoid(spectrum, log_f)
+        for n in (60, 240):
+            query_f = np.geomspace(100, 7000, n)
+            density = dsp.transforms.cwt(
+                dsp.Signal(None, x, fs),
+                query_f,
+                morlet,
+                synchrosqueezed=True,
+                apply_synchrosqueezed_normalization=True,
+            )[:, 2000, 0]
+            total = np.sum(density * 2 * np.pi * np.gradient(query_f))
+            np.testing.assert_allclose(np.abs(total), expected, rtol=0.02)
 
     def test_cwt_peak_at_true_frequency(self):
         """The scalogram's magnitude, at a time sample away from the

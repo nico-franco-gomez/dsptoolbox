@@ -67,6 +67,16 @@ Added
 
 Bugfix
 ~~~~~~
+- `transforms.cwt(..., synchrosqueezed=True)` (Python and Rust): high
+  frequencies appeared too low (12 kHz at 7.6 kHz for 48 kHz), since the
+  instantaneous frequency came from central differences. It now comes from the
+  phase steps between samples, which are exact up to Nyquist. The level no
+  longer grows with the number of frequencies: a sinusoid has the level of the
+  scalogram without squeezing. Scales no longer cancel partly at high
+  frequencies, and coarse frequency vectors no longer lose energy.
+  `apply_synchrosqueezed_normalization` gives the density of Eq. (2.4) of the
+  reference; before, its weights did not fit the normalization of the wavelets.
+  It also needs only about a third of the memory
 - `transforms.cepstrum` computed the complex cepstrum from the principal
   value of the phase, which is wrong whenever the phase wraps (any delay,
   most measured responses). It now uses the unwrapped phase and a two-sided

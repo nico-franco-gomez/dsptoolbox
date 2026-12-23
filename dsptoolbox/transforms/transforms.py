@@ -48,7 +48,7 @@ from ..transforms._transforms import (
     _get_kernels_vqt,
     _laguerre,
     _pitch2frequency,
-    _squeeze_scalogram,
+    _synchrosqueezed_cwt,
     _warp_time_series,
 )
 
@@ -744,11 +744,14 @@ def cwt(
         computed. Default: `None`.
     synchrosqueezed : bool, optional
         When `True`, the scalogram is synchrosqueezed using the phase
-        transform. Default: `False`.
+        transform: at every time sample, the value of each scale moves to the
+        frequency at which its phase turns. Values at negative frequencies or
+        outside of `frequencies` are dropped. Default: `False`.
     apply_synchrosqueezed_normalization : bool, optional
-        When `True`, each scale is scaled by taking into account the
-        normalization as shown in Eq. (2.4) of [1]. `False` does not apply
-        any normalization. This is only done for synchrosqueezed scalograms.
+        When `True`, the synchrosqueezed scalogram is the density over angular
+        frequency as shown in Eq. (2.4) of [1]. When `False`, a sinusoid has
+        the same level as without synchrosqueezing, for any number of
+        frequencies. This is only done for synchrosqueezed scalograms.
         Default: `False`.
 
     Returns
@@ -775,24 +778,24 @@ def cwt(
     channel = np.atleast_1d(channel)
     td = signal.time_data[:, channel]
 
-    scalogram = np.zeros(
-        (len(frequencies), td.shape[0], td.shape[1]), dtype=np.complex128
-    )
-
-    for ind_f, f in enumerate(frequencies):
-        wv = np.array(wavelet.get_wavelet(f, signal.sampling_rate_hz))
+    def get_scale(frequency: float) -> NDArray[np.complex128]:
+        wv = np.array(wavelet.get_wavelet(frequency, signal.sampling_rate_hz))
         wv /= np.abs(wv).sum()
-
-        scalogram[ind_f, ...] = oaconvolve(td, wv[..., None], axes=0, mode="same")
+        return oaconvolve(td, wv[..., None], axes=0, mode="same")
 
     if synchrosqueezed:
-        scalogram = _squeeze_scalogram(
-            scalogram,
+        return _synchrosqueezed_cwt(
+            map(get_scale, frequencies),
+            td.shape,
             frequencies,
             signal.sampling_rate_hz,
-            apply_frequency_normalization=apply_synchrosqueezed_normalization,
+            wavelet,
+            apply_synchrosqueezed_normalization,
         )
 
+    scalogram = np.zeros((len(frequencies), *td.shape), dtype=np.complex128)
+    for ind_f, f in enumerate(frequencies):
+        scalogram[ind_f, ...] = get_scale(f)
     return scalogram
 
 
