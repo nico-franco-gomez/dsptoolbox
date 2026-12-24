@@ -418,6 +418,8 @@ class SignalProcessing(MultichannelData):
 
         Notes
         -----
+        - The imaginary part of a complex signal is dithered (and truncated) in
+          the same way, with noise of its own.
         - The output signal has time samples with 16-bit precision, but the
           data type of the array is `np.float64` for consistency.
         - Rectangular distribution applies noise with samples coming from a
@@ -440,26 +442,27 @@ class SignalProcessing(MultichannelData):
         shape = self.time_data.shape
         generator = _get_rng(rng)
 
-        if not triangular_distribution:
+        def add_noise(time_data: NDArray[np.float64]) -> NDArray[np.float64]:
             noise = generator.uniform(-epsilon / 2, epsilon / 2, size=shape)
-        else:
-            noise = generator.uniform(
-                -epsilon / 2, epsilon / 2, size=shape
-            ) + generator.uniform(-epsilon / 2, epsilon / 2, size=shape)
+            if triangular_distribution:
+                noise += generator.uniform(-epsilon / 2, epsilon / 2, size=shape)
 
-        if noise_shaping_filterbank is not None:
-            noise_s = Signal(None, noise, self.sampling_rate_hz)
-            noise_s = noise_shaping_filterbank.filter_signal(
-                noise_s, mode=FilterBankMode.Sequential
-            )
-            noise = noise_s.time_data
+            if noise_shaping_filterbank is not None:
+                noise_s = Signal(None, noise, self.sampling_rate_hz)
+                noise_s = noise_shaping_filterbank.filter_signal(
+                    noise_s, mode=FilterBankMode.Sequential
+                )
+                noise = noise_s.time_data
 
-        if truncate:
-            return self.copy_with_new_time_data(
-                (self.time_data + noise).astype(np.float16).astype(np.float64)
-            )
+            dithered = time_data + noise
+            if truncate:
+                return dithered.astype(np.float16).astype(np.float64)
+            return dithered
 
-        return self.copy_with_new_time_data(self.time_data + noise)
+        new_time_data: NDArray = add_noise(self.time_data)
+        if self.time_data_imaginary is not None:
+            new_time_data = new_time_data + 1j * add_noise(self.time_data_imaginary)
+        return self.copy_with_new_time_data(new_time_data)
 
     def activity_detector(
         self,

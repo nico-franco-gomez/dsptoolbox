@@ -296,6 +296,8 @@ Bugfix
   `trim_with_time_selection`, `normalize`, `fade`, `apply_gain`, `detrend`,
   `delay`, `fractional_delay` and `resample`. `normalize` and
   `trim_with_level_threshold` use the magnitude of complex signals
+- `Signal.dither` lost the imaginary part of a complex signal. It is dithered and
+  truncated like the real part, with noise of its own
 
 Misc
 ~~~~
