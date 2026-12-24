@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from ..classes.signal import Signal
+from ..helpers.minimum_phase import _log_magnitude
 
 
 def cepstrum(
@@ -65,7 +66,7 @@ def cepstrum(
         sp = np.fft.fft(td, axis=0)
         # The log magnitude is even, so its inverse transform is real up to
         # numerical noise
-        return np.fft.ifft(np.log(np.abs(sp)), axis=0).real
+        return np.fft.ifft(_log_magnitude(sp), axis=0).real
 
     n = td.shape[0]
     sp = np.fft.rfft(td, axis=0)
@@ -77,7 +78,7 @@ def cepstrum(
     delays = np.round(-phase[-1] * half / (np.pi * k[-1, 0])).astype(np.int64)
     if remove_delay:
         phase = phase + np.pi * k * delays[None, :] / half
-    log_half = np.log(np.abs(sp)) + 1j * phase
+    log_half = _log_magnitude(sp) + 1j * phase
     # Two-sided log spectrum with conjugate symmetry, so that
     # `from_complex_cepstrum` inverts it exactly (also at Nyquist, where an
     # odd delay leaves a phase of ±π)

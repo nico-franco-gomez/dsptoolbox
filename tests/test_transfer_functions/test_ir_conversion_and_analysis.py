@@ -77,6 +77,20 @@ class TestTransferFunctionsModule:
             s = dsp.transfer_functions.min_phase_ir(s, alpha=0.0)
         s = dsp.transfer_functions.min_phase_ir(s, alpha=1.0 - 1e-6)
 
+    def test_min_phase_with_zeros_in_the_spectrum(self):
+        # Exact zeros at DC and Nyquist, and a silent channel
+        td = np.zeros((512, 2))
+        td[0, 0], td[2, 0] = 1.0, -1.0
+        ir = dsp.ImpulseResponse(None, td, self.fs)
+        min_ir = dsp.transfer_functions.min_phase_ir(ir).time_data
+        assert np.all(np.isfinite(min_ir))
+        np.testing.assert_allclose(min_ir[:, 0], td[:, 0], atol=0.02)
+        np.testing.assert_allclose(min_ir[:, 1], 0.0, atol=1e-12)
+        _, phase = dsp.transfer_functions.minimum_phase(ir, use_real_cepstrum=True)
+        assert np.all(np.isfinite(phase))
+        for is_complex in (False, True):
+            assert np.all(np.isfinite(dsp.transforms.cepstrum(ir, complex=is_complex)))
+
     def test_combine_ir(self):
         s = dsp.ImpulseResponse(
             join(os.path.dirname(__file__), "..", "..", "example_data", "rir.wav")

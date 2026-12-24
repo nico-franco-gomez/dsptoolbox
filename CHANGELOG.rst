@@ -86,6 +86,9 @@ Added
 
 Bugfix
 ~~~~~~
+- `minimum_phase`, `min_phase_ir` and `transforms.cepstrum` returned only NaN if
+  the spectrum had an exact zero in one bin (e.g., a pulse without DC, or
+  silence)
 - `latency` of several channels against the first one (without a second signal)
   returned the delays in reverse order
 - `realtime.FIRUniformPartitioned` with more than one channel: all channels

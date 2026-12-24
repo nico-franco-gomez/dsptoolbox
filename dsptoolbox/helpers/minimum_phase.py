@@ -5,6 +5,27 @@ from scipy.fft import fft, ifft, next_fast_len
 from .latency import _fractional_latency, _remove_ir_latency_from_phase
 
 
+def _log_magnitude(spectrum: NDArray[np.complex128]) -> NDArray[np.float64]:
+    """Natural logarithm of the magnitude for a cepstrum. An exact zero in a
+    single bin would make every sample of the cepstrum infinite or NaN, so that
+    the magnitude is limited to the numerical resolution of its maximum.
+
+    Parameters
+    ----------
+    spectrum : NDArray[np.complex128]
+        Spectrum with shape (frequency, channel).
+
+    Returns
+    -------
+    NDArray[np.float64]
+        Finite logarithmic magnitude, also for a channel with only zeros.
+
+    """
+    magnitude = np.abs(spectrum)
+    floor = np.finfo(np.float64).eps * np.max(magnitude, axis=0, keepdims=True)
+    return np.log(np.maximum(magnitude, np.maximum(floor, 1e-300)))
+
+
 def _get_minimum_phase_spectrum_from_real_cepstrum(
     time_data: NDArray[np.float64], padding_factor: int
 ) -> NDArray[np.complex128]:
@@ -31,7 +52,7 @@ def _get_minimum_phase_spectrum_from_real_cepstrum(
         max(time_data.shape[0] * padding_factor, time_data.shape[0])
     )
     # Real cepstrum
-    y = np.real(ifft(np.log(np.abs(fft(time_data, n=fft_length, axis=0))), axis=0))
+    y = np.real(ifft(_log_magnitude(fft(time_data, n=fft_length, axis=0)), axis=0))
 
     # Window in the cepstral domain, like obtaining hilbert transform
     # If length is even, nyquist is exactly in the middle
