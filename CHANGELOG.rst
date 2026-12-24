@@ -211,9 +211,9 @@ Bugfix
 - The spectrogram with `padding=False` only contains complete frames (breaking).
   The last ones were filled up with zeros. Signals shorter than the window raise
   an error
-- `generators.oscillator` with `uncorrelated=True` draws a phase for each harmonic
-  instead of one for all of them. The output for a given seed changes, except
-  for the harmonic waveform
+- `generators.oscillator` with `uncorrelated=True` retains the waveform: the random
+  phase of each channel is now a time shift. It was the same for all harmonics,
+  which deformed square, triangle and sawtooth waves
 - `spectrum_parameters.smoothing` is also applied with Welch's method; it was
   ignored. The smoothing of plots was ignored for power scalings
 - `transforms.istft` failed or was wrong for overlaps that are no integer number

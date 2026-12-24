@@ -330,6 +330,36 @@ class TestGeneratorsModule:
             uncorrelated=False,
         )
 
+    @pytest.mark.parametrize("mode", list(dsp.generators.WaveForm))
+    def test_uncorrelated_oscillator_retains_the_waveform(self, mode):
+        """Every channel is the waveform without phase shift, delayed by another
+        part of its period."""
+        fs, frequency_hz = 8_000, 100.0
+
+        def spectrum(uncorrelated):
+            """Only the harmonics, which are at every 100th bin."""
+            td = dsp.generators.oscillator(
+                frequency_hz,
+                fs,
+                1.0,
+                mode,
+                number_of_channels=3,
+                uncorrelated=uncorrelated,
+                fade=None,
+                rng=1,
+            ).time_data
+            return np.fft.rfft(td, axis=0)[100:4000:100]
+
+        # The gain differs, since the peak level refers to the samples, which
+        # are at other times
+        plain, shifted = (spectrum(u) / np.abs(spectrum(u)[0]) for u in (False, True))
+        shift = np.angle(shifted[0] / plain[0])
+        assert np.min(np.diff(np.sort(shift))) > 0.1
+        order = np.arange(1, 40)[:, None]
+        np.testing.assert_allclose(
+            shifted, plain * np.exp(1j * order * shift), atol=1e-9
+        )
+
     def test_oscillator_harmonic_matches_fft_peak_frequency_and_amplitude(self):
         """A pure `Harmonic` tone at a frequency landing exactly on an FFT
         bin (no fade, no leakage) should have its `rfft` peak at exactly

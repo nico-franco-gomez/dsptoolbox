@@ -60,43 +60,6 @@ class TestReproducibility:
         np.testing.assert_array_equal(make(11), make(11))
         assert not np.array_equal(make(11), make(12))
 
-    @pytest.mark.parametrize(
-        "mode, amplitude",
-        [
-            (dsp.generators.WaveForm.Sawtooth, lambda k: 1 / k),
-            (dsp.generators.WaveForm.Square, lambda k: (k % 2) / k),
-            (dsp.generators.WaveForm.Triangle, lambda k: (k % 2) / k**2),
-        ],
-    )
-    def test_uncorrelated_oscillator_has_a_phase_per_harmonic(self, mode, amplitude):
-        """The magnitudes of the harmonics stay, their phases are independent."""
-
-        def spectrum(uncorrelated):
-            td = dsp.generators.oscillator(
-                100.0,
-                8000,
-                1.0,
-                mode,
-                number_of_channels=2,
-                uncorrelated=uncorrelated,
-                fade=None,
-                rng=1,
-            ).time_data
-            return np.fft.rfft(td, axis=0)[100:4000:100]
-
-        k = np.arange(1, 40)
-        sp, plain = spectrum(True), spectrum(False)
-        for x in (sp, plain):
-            np.testing.assert_allclose(
-                np.abs(x) / np.abs(x[0]),
-                np.repeat(amplitude(k)[:, None], 2, axis=1),
-                atol=1e-9,
-            )
-        used = amplitude(k) > 0
-        shift = np.angle(sp[used] / plain[used])
-        assert np.all(np.std(shift, axis=0) > 0.5)
-        assert np.std(shift[:, 0] - shift[:, 1]) > 0.5
-
     @pytest.mark.parametrize("truncate", [False, True])
     def test_dither_of_a_complex_signal(self, truncate):
         """Both parts get their own noise and the same treatment."""

@@ -450,10 +450,9 @@ def oscillator(
     number_of_channels : int, optional
         Number of channels to be created. Default: 1.
     uncorrelated : bool, optional
-        When `True`, each harmonic of each channel gets a random phase shift so
-        that the signals are not perfectly correlated. The magnitude spectrum
-        stays, but the waveform is then no longer a square, triangle or
-        sawtooth. Default: `False`.
+        When `True`, each channel starts at a random phase of the period, so
+        that the signals are not perfectly correlated. The waveform stays the
+        same. Default: `False`.
     fade : FadeType, optional
         Type of fade done on the generated signal. By default, 5% of signal
         length (without the padding in the end) is faded at the beginning and
@@ -491,52 +490,31 @@ def oscillator(
         "Cutoff frequency must be between 0 and the nyquist frequency!"
     )
 
-    generator = _get_rng(rng)
-
-    def get_phase_shift() -> NDArray[np.float64]:
-        """Phase shift of the next harmonic for each channel."""
-        if uncorrelated:
-            return generator.uniform(-np.pi, np.pi, (1, number_of_channels))
-        return np.zeros((1, number_of_channels))
+    # Phase of the fundamental. That of each harmonic is a multiple of it, so that
+    # a phase shift is a time shift and retains the waveform
+    phase = 2 * np.pi * frequency_hz / sampling_rate_hz * n
+    if uncorrelated:
+        phase += _get_rng(rng).uniform(-np.pi, np.pi, number_of_channels)
 
     # Get waveforms
     td = np.zeros((l_samples, number_of_channels))
     k = 1
     match mode:
         case WaveForm.Harmonic:
-            td = np.sin(
-                2 * np.pi * frequency_hz / sampling_rate_hz * n + get_phase_shift()
-            )
+            td = np.sin(phase)
         case WaveForm.Square:
             while (2 * k - 1) * frequency_hz < harmonic_cutoff_hz:
-                td += np.sin(
-                    np.pi * 2 * (2 * k - 1) * frequency_hz / sampling_rate_hz * n
-                    + get_phase_shift()
-                ) / (2 * k - 1)
+                td += np.sin((2 * k - 1) * phase) / (2 * k - 1)
                 k += 1
             td *= 4 / np.pi
         case WaveForm.Sawtooth:
             while k * frequency_hz < harmonic_cutoff_hz:
-                td += (
-                    np.sin(
-                        np.pi * 2 * k * frequency_hz / sampling_rate_hz * n
-                        + get_phase_shift()
-                    )
-                    / k
-                    * (-1) ** k
-                )
+                td += np.sin(k * phase) / k * (-1) ** k
                 k += 1
             td *= -(2 / np.pi)
         case WaveForm.Triangle:
             while (2 * k - 1) * frequency_hz < harmonic_cutoff_hz:
-                td += (
-                    np.sin(
-                        np.pi * 2 * (2 * k - 1) * frequency_hz / sampling_rate_hz * n
-                        + get_phase_shift()
-                    )
-                    / (2 * k - 1) ** 2
-                    * (-1) ** k
-                )
+                td += np.sin((2 * k - 1) * phase) / (2 * k - 1) ** 2 * (-1) ** k
                 k += 1
             td *= -8 / np.pi**2
         case _:
