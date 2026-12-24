@@ -295,7 +295,7 @@ class TestRoomAcousticsModule:
         )
 
     @pytest.mark.parametrize("dimensions", [(9, 5, 2.5), (2.4, 3, 30)])
-    @pytest.mark.parametrize("directive", [False, True])
+    @pytest.mark.parametrize("directive", [None, "different", "same"])
     def test_generate_synthetic_rir_contains_all_images(self, dimensions, directive):
         # Against the sum over single images, with other walls and directivities
         # in each band
@@ -305,6 +305,8 @@ class TestRoomAcousticsModule:
         alpha = _rng.uniform(0.1, 0.9, (6, 2))
         source_d = Directivity([0.7, 0.2], Orientation(25, 40)) if directive else None
         receiver_d = Directivity(0.4, Orientation(-130, -20)) if directive else None
+        if directive == "same":  # one object for both
+            receiver_d = source_d
         expected = np.zeros((length, 2))
         limit = int(np.ceil(length / fs * 343 / 2 / np.min(dimensions))) + 1
         for order in np.ndindex(*3 * [2 * limit + 1]):
@@ -430,6 +432,9 @@ class TestRoomAcousticsModule:
         )
         index = Directivity(P.Hypercardioid).directivity_index_db
         assert np.isclose(index, 10 * np.log10(4))
+        # Custom coefficient
+        gain = Directivity(0.85, orientation).get_gain([axis, -axis])
+        np.testing.assert_allclose(gain, [[1], [0.7]])
         for wrong in (1.2, [], [0.5] * 9):
             with pytest.raises(AssertionError):
                 Directivity(wrong)

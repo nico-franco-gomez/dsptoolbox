@@ -210,11 +210,13 @@ def _generate_rir(
         "Wrong shape for absorption coefficients"
     )
     directivities = [
-        d
-        for d in (source_directivity, receiver_directivity)
+        (d, is_source)
+        for d, is_source in ((source_directivity, True), (receiver_directivity, False))
         if d is not None and any(p != 1 for p in d.coefficients)
     ]
-    number_of_bands = max([alpha.shape[1]] + [d.number_of_bands for d in directivities])
+    number_of_bands = max(
+        [alpha.shape[1]] + [d.number_of_bands for d, _ in directivities]
+    )
     reflection = np.sqrt(1 - _expand_bands(alpha, number_of_bands))
 
     # Farthest image that is still rounded to a sample of the RIR
@@ -240,11 +242,13 @@ def _generate_rir(
         near = np.abs(x) < radius
         coordinates.append(x[near])
         gains.append(gain[:, near])
-        for directivity, projection in zip(directivities, projections, strict=True):
+        for (directivity, is_source), projection in zip(
+            directivities, projections, strict=True
+        ):
             o = directivity.orientation.vector[axis]
             # Sound arrives from the direction of the image. It leaves the image
             # towards the receiver, and the image is mirrored for odd orders
-            direction = x if directivity is receiver_directivity else -x * (1 - 2 * u)
+            direction = -x * (1 - 2 * u) if is_source else x
             projection.append((direction * o)[near])
 
     # All combinations of two axes, sorted by their distance
@@ -272,7 +276,7 @@ def _generate_rir(
         ]
         for band in range(number_of_bands):
             weights = gain_x[band, ind] * gain_yz[band, :n] * spreading
-            for directivity, cosine in zip(directivities, cosines, strict=True):
+            for (directivity, _), cosine in zip(directivities, cosines, strict=True):
                 c = directivity.coefficients
                 p = c[min(band, len(c) - 1)]
                 weights *= p + (1 - p) * cosine

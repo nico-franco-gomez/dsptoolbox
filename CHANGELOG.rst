@@ -69,8 +69,8 @@ Added
 - `AbsorptionMaterial` in ``room_acoustics``: absorption coefficients of common
   materials in octave bands, a selection from the database of pyroomacoustics
 - `Directivity`, `DirectivityPattern` and `Orientation` in ``room_acoustics``:
-  first-order directivities (omnidirectional, cardioids, figure-of-eight), also
-  different for each octave band. `generate_synthetic_rir` regards them with
+  first-order directivities (omnidirectional, cardioids, figure-of-eight or any
+  custom coefficient), also different for each octave band. `generate_synthetic_rir` regards them with
   `source_directivity` and `receiver_directivity`
 - `Wall`, `ShoeboxRoom.set_wall_absorption` and the parameter `wall_absorption`
   of `ShoeboxRoom`: absorption of each wall from materials or coefficients. The

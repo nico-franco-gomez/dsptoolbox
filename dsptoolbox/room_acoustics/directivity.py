@@ -125,8 +125,8 @@ class Directivity:
         Parameters
         ----------
         pattern : DirectivityPattern, float or sequence of them
-            Pattern or coefficient `p` between 0 (figure-of-eight) and 1
-            (omnidirectional). A single one is valid for all frequencies. With
+            Pattern, or any custom value of the coefficient `p` between 0
+            (figure-of-eight) and 1 (omnidirectional). A single one is valid for all frequencies. With
             a sequence, there is one for each octave band (125, 250, 500, 1000,
             2000, 4000, 8000, 16000 Hz). The last one is also used for the
             higher bands.
@@ -136,12 +136,16 @@ class Directivity:
 
         Examples
         --------
+        A pattern between omnidirectional and subcardioid::
+
+            directivity = Directivity(0.85, Orientation(azimuth_deg=30))
+
         A loudspeaker that is omnidirectional at low frequencies and points to
         the listener::
 
             P = DirectivityPattern
             directivity = Directivity(
-                [P.Omnidirectional, P.Omnidirectional, P.Subcardioid, P.Cardioid],
+                [P.Omnidirectional, P.Omnidirectional, 0.85, P.Subcardioid, 0.6],
                 Orientation.towards(source_position, receiver_position),
             )
 
