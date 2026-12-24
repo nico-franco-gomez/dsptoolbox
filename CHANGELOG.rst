@@ -66,6 +66,16 @@ Added
   coefficients, the gain is corrected to keep the magnitude response and the
   filter is then created from zeros, poles and gain. `SteiglitzMcBride` also
   reflects unstable poles in every iteration, so it no longer diverges
+- `AbsorptionMaterial` in ``room_acoustics``: absorption coefficients of common
+  materials in octave bands, a selection from the database of pyroomacoustics
+- `Directivity`, `DirectivityPattern` and `Orientation` in ``room_acoustics``:
+  first-order directivities (omnidirectional, cardioids, figure-of-eight), also
+  different for each octave band. `generate_synthetic_rir` regards them with
+  `source_directivity` and `receiver_directivity`
+- `Wall`, `ShoeboxRoom.set_wall_absorption` and the parameter `wall_absorption`
+  of `ShoeboxRoom`: absorption of each wall from materials or coefficients. The
+  results of each band are in `ShoeboxRoom.wall_absorption` (`WallAbsorption`).
+  Coefficients of 0 and 1 are possible
 
 Bugfix
 ~~~~~~
@@ -73,7 +83,7 @@ Bugfix
 
   - the coefficients of the detailed absorption for north and south were used for
     the walls perpendicular to x, and those for east and west for the ones
-    perpendicular to y. They are now used as in `add_detailed_absorption`
+    perpendicular to y
   - with detailed absorption, every band ended with the mean reverberation time,
     so that long decays of single bands were cut off. All reflections
     within the total length are now regarded, with and without detailed absorption
@@ -81,10 +91,11 @@ Bugfix
     were lost
   - the noise tail also works with detailed absorption, with the reverberation
     time of each band, as well as a single band for all walls
+  - the noise tail was `nan` when no reflection arrived close to its start
 
-- `ShoeboxRoom.add_detailed_absorption` does not change the passed dictionary, and
-  updates `schroeders_frequency` and `critical_distance_m`. `check_if_in_room`
-  rejects negative coordinates
+- `ShoeboxRoom` updates `schroeders_frequency` and `critical_distance_m` with
+  the absorption of the walls, and `check_if_in_room` rejects negative
+  coordinates
 - ``import dsptoolbox`` no longer loads matplotlib and seaborn: they are only
   loaded with the first plot. This saves the import time, above all on a new
   computer, where matplotlib first looks for all fonts. The default plotting
@@ -196,6 +207,11 @@ Misc
 
 Removed
 ~~~~~~~
+- `ShoeboxRoom.add_detailed_absorption` and the dictionary
+  `ShoeboxRoom.detailed_absorption` (breaking). Use `set_wall_absorption` with
+  `Wall` instead of the names of the walls, and `wall_absorption`
+- Parameter `use_detailed_absorption` of `room_acoustics.generate_synthetic_rir`
+  (breaking). The absorption of the walls is always used when it is defined
 - `find_modes` in ``room_acoustics`` (breaking). Use `identify_modes` instead
 - `complex_mode_indicator_function` in ``room_acoustics`` (breaking). Use
   `identify_modes` with the `CMIF` estimator: the result contains the CMIF

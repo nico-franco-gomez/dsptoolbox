@@ -10,6 +10,10 @@ Here are contained some functions that are related to room acoustics.
 - `descriptors()`
 - `ShoeboxRoom`: class for shoebox rooms. It can be passed to
   `generate_synthetic_rir`.
+- `Wall`, `AbsorptionMaterial`, `WallAbsorption`: absorption of the walls of a
+  room, from materials or coefficients in octave bands.
+- `Directivity`, `DirectivityPattern`, `Orientation`: directivity of sources and
+  receivers.
 
 Modal analysis:
 
@@ -28,8 +32,10 @@ Modal analysis:
 
 """
 
+from .absorption import AbsorptionMaterial, WallAbsorption
+from .directivity import Directivity, Orientation
 from .energy_decay import reverb_time
-from .enums import ReverbTime, RoomAcousticsDescriptor
+from .enums import DirectivityPattern, ReverbTime, RoomAcousticsDescriptor, Wall
 from .image_sources import generate_synthetic_rir
 from .modal_analysis import identify_modes, iter_poles, modal_residues, stabilize_poles
 from .modal_estimators import (
@@ -65,6 +71,12 @@ __all__ = [
     "find_ir_start",
     "generate_synthetic_rir",
     "ShoeboxRoom",
+    "Wall",
+    "AbsorptionMaterial",
+    "WallAbsorption",
+    "Directivity",
+    "DirectivityPattern",
+    "Orientation",
     "descriptors",
     "ReverbTime",
     "RoomAcousticsDescriptor",

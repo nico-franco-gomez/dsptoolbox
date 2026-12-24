@@ -2,11 +2,15 @@
 Rooms and their properties
 """
 
+from collections.abc import Mapping
+
 import numpy as np
 from numpy.typing import NDArray
 
 from ..helpers.gain_and_level import to_db
 from ..plots import general_plot
+from .absorption import AbsorptionType, WallAbsorption, _wall_absorption
+from .enums import Wall
 
 
 class Room:
@@ -128,8 +132,11 @@ class ShoeboxRoom(Room):
         dimensions_m: NDArray[np.float64],
         t60_s: float | None = None,
         absorption_coefficient: float | None = None,
+        wall_absorption: Mapping[Wall, AbsorptionType] | None = None,
     ) -> None:
-        """Constructor for a shoebox-type room.
+        """Constructor for a shoebox-type room. Its absorption is defined by
+        one of the parameters `t60_s`, `absorption_coefficient` and
+        `wall_absorption`.
 
         Parameters
         ----------
@@ -147,6 +154,9 @@ class ShoeboxRoom(Room):
             reverberation time using Sabine's formula. An assertion error is
             raised if the computed value for the absorption coefficient is
             larger than 1. Default: `None`.
+        wall_absorption : Mapping[Wall, AbsorptionType], optional
+            Absorption of each wall, see `set_wall_absorption`.
+            Default: `None`.
 
         Attributes
         ----------
@@ -155,11 +165,12 @@ class ShoeboxRoom(Room):
           absorption_coefficient (mean absorption, frequency- and
           wall-independent), schroeders_frequency (in Hz), critical_distance_m
           (for an omnidirectional source), mixing_time_s
-          (mixing time in seconds), modes_hz.
+          (mixing time in seconds), modes_hz, wall_absorption
+          (`WallAbsorption` or `None` when it is the same for all walls).
 
         Methods
         -------
-        - check_if_in_room, get_mixing_time, get_room_modes,
+        - set_wall_absorption, check_if_in_room, get_mixing_time, get_room_modes,
           get_analytical_transfer_function.
 
         """
@@ -171,7 +182,16 @@ class ShoeboxRoom(Room):
         self.dimensions_m = dimensions_m
         volume = np.prod(dimensions_m)
         area = np.roll(dimensions_m, 1) @ dimensions_m * 2
-        super().__init__(float(volume), float(area), t60_s, absorption_coefficient)
+        self.wall_absorption: WallAbsorption | None = None
+        if wall_absorption is None:
+            super().__init__(float(volume), float(area), t60_s, absorption_coefficient)
+            return
+        assert t60_s is None and absorption_coefficient is None, (
+            "Pass either the absorption of the walls, the reverberation time or "
+            "the mean absorption coefficient"
+        )
+        super().__init__(float(volume), float(area), absorption_coefficient=1.0)
+        self.set_wall_absorption(wall_absorption)
 
     def check_if_in_room(self, coordinates_m: NDArray[np.float64]) -> bool:
         """Checks if a given point is inside the room.
@@ -342,11 +362,11 @@ class ShoeboxRoom(Room):
             "Given receiver position is not in the room"
         )
 
-        if hasattr(self, "detailed_absorption"):
+        if self.wall_absorption is not None:
             # Absorption for each mode taken from the respective octave band
-            mode_damping = np.log(1e3) / self.detailed_absorption["t60_s_per_frequency"]
+            mode_damping = np.log(1e3) / self.wall_absorption.t60_s
             alpha_freq_dep = True
-            octave_bands = self.detailed_absorption["center_frequencies"]
+            octave_bands = self.wall_absorption.center_frequencies_hz
         else:
             # Damping for all modes is assumed to be equal
             alpha_freq_dep = False
@@ -421,160 +441,46 @@ class ShoeboxRoom(Room):
             plot = None
         return p, modes, plot
 
-    def add_detailed_absorption(self, detailed_absorption: dict) -> None:
-        """This method allows for the room to take in a more complex
-        description of the absorption in each wall. This updates the
-        attributes `t60_s`, `absorption_coefficient`, `schroeders_frequency`
-        and `critical_distance_m`.
+    def set_wall_absorption(self, walls: Mapping[Wall, AbsorptionType]) -> None:
+        """Define the absorption of each wall. This updates the attributes
+        `wall_absorption`, `t60_s`, `absorption_coefficient`,
+        `schroeders_frequency` and `critical_distance_m`.
 
-        The dictionary `detailed_absorption` must have keys `'north'`,
-        `'south'`, `'east'`, `'west'`, `'floor'`, `'ceiling'`. These represent
-        the six walls of the room (south, west and floor start at origin; west
-        and east are perpendicular to x, south and north to y).
-        For each key, absorption coefficients for up to 8 octave bands
-        (with center frequencies 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
-        must be passed as an array. The total number of bands is derived from
-        the longest coefficients array passed. Alternatively, only one
-        absorption coefficient can be passed and it is then regarded as a
-        frequency-independent absorption for that particular wall. If one wall
-        has more than one value but less than another band, its last value is
-        used for the rest of the frequency bands.
-
-        The method `get_analytical_transfer_function` uses the updated
-        coefficients and `generate_synthetic_rir` can also use them.
+        `get_analytical_transfer_function` and `generate_synthetic_rir` use the
+        absorption of the walls when it is defined.
 
         Parameters
         ----------
-        detailed_absorption : dict
-            Dictionary containing the absorption coefficients for 8 octave
-            bands of each wall of the room. A valid dictionary would be::
+        walls : Mapping[Wall, AbsorptionType]
+            Absorption for each of the six walls: an `AbsorptionMaterial`, a
+            single coefficient for all frequencies, or coefficients for up to 8
+            octave bands (125, 250, 500, 1000, 2000, 4000, 8000, 16000 Hz). The
+            wall with the most bands defines their number, and the last value
+            of the other ones is used for the rest of the bands. For example::
 
-                detailed_absorption = {
-                    'north': [0.5, 0.2, 0.3, 0.4],
-                    'south': 0.47,
-                    'east': [0.3, 0.1],  # This wall would be completed as
-                                         # [0.3, 0.1, 0.1, 0.1]
-                    'west': ... ,}
-
-            and so forth for the remaining bands.
+                room.set_wall_absorption(
+                    {
+                        Wall.West: 0.4,
+                        Wall.East: [0.3, 0.1, 0.1, 0.2],
+                        Wall.South: AbsorptionMaterial.Plasterboard,
+                        Wall.North: AbsorptionMaterial.CurtainsVelvet,
+                        Wall.Floor: AbsorptionMaterial.CarpetOnFelt,
+                        Wall.Ceiling: AbsorptionMaterial.Plasterboard,
+                    }
+                )
 
         Notes
         -----
-        All computed parameters get saved in the detailed_absorption dictionary
-        of the `ShoeboxRoom`. This dictionary also has a 'README' key with
-        an information string about all other keys.
+        `absorption_coefficient` is the mean over the bands weighted with their
+        bandwidth, and `t60_s` follows from it. The values of each band are in
+        `wall_absorption`.
 
         """
-        # The passed dictionary stays as it is
-        detailed_absorption = dict(detailed_absorption)
-
-        # Assertions of input
-        assert len(detailed_absorption) == 6, (
-            "The detailed absorption dictionary must have 6 entries (for "
-            + "each wall)"
+        absorption = _wall_absorption(walls, self.dimensions_m)
+        self.wall_absorption = absorption
+        weights = 2.0 ** np.arange(absorption.number_of_bands)
+        self.absorption_coefficient = float(
+            absorption.mean_coefficients @ weights / np.sum(weights)
         )
-        walls = set(["north", "south", "east", "west", "floor", "ceiling"])
-        assert walls == set(detailed_absorption.keys()), (
-            f"Keys of dictionary: {set(detailed_absorption.keys())}\ndo not"
-            + f" match with the necessary keys: {walls}"
-        )
-
-        # Check absorption values and derive number of bands
-        number_of_bands = 1
-        for i in detailed_absorption:
-            ab = np.atleast_1d(detailed_absorption[i])
-            if len(ab) == 1:
-                detailed_absorption[i] = ab * np.ones(8)
-            elif len(ab) <= 8:
-                detailed_absorption[i] = ab
-                number_of_bands = (
-                    number_of_bands if len(ab) < number_of_bands else len(ab)
-                )
-            else:
-                raise ValueError(
-                    "The absorption coefficient must be passed "
-                    "with either 1 or less than 8 coefficients"
-                )
-            assert np.all(ab < 1) and np.all(ab > 0), (
-                "Absorption must be between 0 and 1 (exclusively)"
-            )
-        # Trim or pad for every wall
-        for i in detailed_absorption:
-            if len(detailed_absorption[i]) >= number_of_bands:
-                detailed_absorption[i] = detailed_absorption[i][:number_of_bands]
-            else:
-                detailed_absorption[i] = np.pad(
-                    detailed_absorption[i],
-                    (0, number_of_bands - len(detailed_absorption[i])),
-                    "edge",
-                )
-
-        # Get coefficients and generate mean absorption etc.
-        walls_dict = {
-            "north": 0,
-            "south": 1,
-            "east": 2,
-            "west": 3,
-            "floor": 4,
-            "ceiling": 5,
-        }
-        # Matrix with shape (wall, absorption)
-        absorption_matrix = np.zeros((6, number_of_bands))
-        for wall in detailed_absorption:
-            absorption_matrix[walls_dict[wall], :] = detailed_absorption[wall]
-
-        # Equivalent absorption area (per frequency band)
-        absorption_area = np.zeros(number_of_bands)
-        xy = self.dimensions_m[0] * self.dimensions_m[1]
-        absorption_area += xy * (
-            absorption_matrix[walls_dict["ceiling"], :]
-            + absorption_matrix[walls_dict["floor"], :]
-        )
-        xz = self.dimensions_m[0] * self.dimensions_m[2]
-        absorption_area += xz * (
-            absorption_matrix[walls_dict["south"], :]
-            + absorption_matrix[walls_dict["north"], :]
-        )
-        yz = self.dimensions_m[1] * self.dimensions_m[2]
-        absorption_area += yz * (
-            absorption_matrix[walls_dict["east"], :]
-            + absorption_matrix[walls_dict["west"], :]
-        )
-
-        # Get all parameters into one dictionary
-        self.detailed_absorption = detailed_absorption
-        self.detailed_absorption["absorption_matrix"] = absorption_matrix
-        self.detailed_absorption["absorption_area"] = absorption_area
-        self.detailed_absorption["mean_absorption_coefficients_per_frequency"] = (
-            acpf
-        ) = absorption_area / self.area
-        self.detailed_absorption["center_frequencies"] = 125 * 2 ** np.arange(
-            number_of_bands
-        )
-        self.detailed_absorption["t60_s_per_frequency"] = (
-            0.161 * self.volume / absorption_area
-        )
-        self.detailed_absorption["index_wall_dictionary"] = walls_dict
-        self.detailed_absorption[
-            "README"
-        ] = """This dictionary contains all information about the room's
-absorption properties. Its keys are:
-
-- absorption_matrix : array containing absorption with shape
-(wall, frequency band) = (6, number of bands). Frequencies are in increasing
-order and walls indices can be retrieved with the
-index_wall_dictionary.
-- index_wall_dictionary : dictionary with indices for each wall.
-- center_frequencies : band center frequencies.
-- mean_absorption_coefficients_per_frequency.
-- t60_s_per_frequency.
-"""
-
-        # Get mean absorption coefficient by a weighted average with
-        # logarithmic weights
-        weights = 2.0 ** np.arange(number_of_bands)
-        weights /= np.sum(weights)
-        self.absorption_coefficient = np.sum(acpf * weights)
-        # Get new T60
         self.t60_s = 0.161 * self.volume / (self.absorption_coefficient * self.area)
         self._update_derived_values()

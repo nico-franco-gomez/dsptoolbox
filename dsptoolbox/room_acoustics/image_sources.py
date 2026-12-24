@@ -4,171 +4,15 @@ Synthetic room impulse responses with the image source model
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.signal import butter, sosfiltfilt
 
 from ..classes import Filter, ImpulseResponse
 from ..helpers.rng import RngLike, _get_rng
 from ..standard.enums import FilterPassType, IirDesignMethod
+from .directivity import Directivity
+from .octave_bands import _expand_bands, _join_bands
 from .rooms import ShoeboxRoom
 
-
-def _generate_rir(
-    room_dim: NDArray[np.float64],
-    alpha: float | NDArray[np.float64],
-    s_pos: NDArray[np.float64],
-    r_pos: NDArray[np.float64],
-    length_samples: int,
-    mo: int | None,
-    sr: int,
-) -> NDArray[np.float64]:
-    """Generate RIR using image source model according to Brinkmann, et al.
-    All reflections that arrive within the length are regarded.
-
-    Parameters
-    ----------
-    room_dim : NDArray[np.float64]
-        Room dimensions in meters.
-    alpha : float or NDArray[np.float64]
-        Mean absorption coefficient of the room or array with the absorption
-        coefficients of the walls and shape (wall, band). The walls are
-        ordered as north, south, east, west, floor, ceiling.
-    s_pos : NDArray[np.float64]
-        Source position.
-    r_pos : NDArray[np.float64]
-        Receiver position.
-    length_samples : int
-        Length of the RIR in samples.
-    mo : int, None
-        Maximum order of reflections in each direction. None: no limit.
-    sr : int
-        Sampling rate in Hz.
-
-    Returns
-    -------
-    rir : NDArray[np.float64]
-        Time vector of the RIR with shape (time sample, band).
-
-    References
-    ----------
-    - Brinkmann, Fabian & Erbes, Vera & Weinzierl, Stefan. (2018). Extending
-      the closed form image source model for source directivity.
-
-    """
-    alpha = np.asarray(alpha, dtype=np.float64)
-    if alpha.ndim == 0:
-        alpha = np.full((6, 1), alpha)
-    assert alpha.ndim == 2 and alpha.shape[0] == 6, (
-        "Wrong shape for absorption coefficients"
-    )
-    north, south, east, west, floor, ceiling = np.sqrt(1 - alpha)
-
-    # Speed of sound
-    c = 343
-    # Farthest image that is still rounded to a sample of the RIR
-    radius = (length_samples - 0.5) * c / sr
-
-    # The images form a grid (Eq. 2): their coordinates relative to the
-    # receiver and the reflections at the two walls of each direction are
-    # independent of the other directions.
-    coordinates, gains = [], []
-    for length, source, receiver, beta_1, beta_2 in zip(
-        room_dim,
-        s_pos,
-        r_pos,
-        (west, south, floor),
-        (east, north, ceiling),
-        strict=True,
-    ):
-        limit = int(np.ceil(radius / (2 * length))) + 1
-        if mo is not None:
-            limit = min(limit, mo)
-        order = np.arange(-limit, limit + 1)[:, None]
-        u = np.array([0, 1])
-        x = ((1 - 2 * u) * source - receiver + 2 * order * length).ravel()
-        gain = (
-            beta_1[:, None, None] ** np.abs(order - u)
-            * beta_2[:, None, None] ** np.abs(order)
-        ).reshape(len(beta_1), -1)
-        near = np.abs(x) < radius
-        coordinates.append(x[near])
-        gains.append(gain[:, near])
-
-    # All combinations of two directions, sorted by their distance
-    (x, y, z), (gain_x, gain_y, gain_z) = coordinates, gains
-    yz = (y[:, None] ** 2 + z**2).ravel()
-    order_yz = np.argsort(yz)
-    yz = yz[order_yz]
-    gain_yz = (gain_y[:, :, None] * gain_z[:, None, :]).reshape(len(gain_y), -1)
-    gain_yz = gain_yz[:, order_yz]
-
-    # Core computation (Eq. 1) for the images inside the radius. Several can
-    # arrive in the same sample
-    rir = np.zeros((length_samples, alpha.shape[1]))
-    for x_image, gain_image in zip(x, gain_x.T, strict=True):
-        n = np.searchsorted(yz, radius**2 - x_image**2)
-        distance = np.sqrt(x_image**2 + yz[:n])
-        samples = (distance * sr / c + 0.5).astype(np.int64)
-        spreading = 1 / (4 * np.pi * distance)
-        for band, gain in enumerate(gain_image):
-            rir[:, band] += np.bincount(
-                samples, gain * gain_yz[band, :n] * spreading, length_samples
-            )[:length_samples]
-    return rir
-
-
-def _add_reverberant_tail_noise(
-    rir: NDArray[np.float64],
-    mixing_time_s: int,
-    t60: float,
-    sr: int,
-    rng: np.random.Generator,
-) -> NDArray[np.float64]:
-    """Adds a reverberant tail as noise to an IR.
-
-    Parameters
-    ----------
-    rir : NDArray[np.float64]
-        Impulse response as 1D-array.
-    mixing_time_s : int
-        Mixing time in samples.
-    t60 : float
-        Reverberation time in seconds.
-    sr : int
-        Sampling rate in Hz.
-    rng : numpy.random.Generator
-        Generator for the noise tail.
-
-    Returns
-    -------
-    rir_late : NDArray[np.float64]
-        RIR with added decaying noise as late reverberant tail.
-
-    """
-    # Find first sample
-    ind_direct = np.squeeze(np.where(rir != 0))[0]
-
-    # Define noise length
-    mixing_time_samples = int(mixing_time_s * sr)
-    noise_length = len(rir) - ind_direct - mixing_time_samples
-
-    # Generate decaying noise (normalized)
-    noise = np.abs(rng.normal(0, 1, noise_length))
-    delta = 0.02 * 343 / t60
-    noise *= np.exp(-delta * np.arange(noise_length) / sr)
-    noise /= np.max(noise)
-
-    # Find right amplitude by looking at a window around start of noise
-    window_length = 100
-    window = rir[
-        -noise_length - window_length // 2 : -noise_length + window_length // 2
-    ]
-    gain = np.median(window[window != 0]) * 0.5
-    noise *= gain
-
-    # Apply noise
-    indexes = rir[-noise_length:] == 0
-    rir[-noise_length:][indexes] += noise[indexes]
-    return rir
+_SPEED_OF_SOUND = 343.0
 
 
 def generate_synthetic_rir(
@@ -179,18 +23,25 @@ def generate_synthetic_rir(
     total_length_seconds: float = 0.5,
     add_noise_reverberant_tail: bool = False,
     apply_bandpass: bool = False,
-    use_detailed_absorption: bool = False,
     max_order: int | None = None,
     rng: RngLike = None,
+    source_directivity: Directivity | None = None,
+    receiver_directivity: Directivity | None = None,
 ) -> ImpulseResponse:
     """This function returns a synthetized RIR in a shoebox-room using the
     image source model. The implementation is based on Brinkmann,
     et al. See References for limitations and advantages of this method.
 
+    The absorption of the walls and the directivities can depend on the
+    frequency. Every octave band is then computed on its own, and the bands are
+    joined with zero-phase crossovers.
+
     Parameters
     ----------
     room : `ShoeboxRoom`
-        Room object with the information about the room properties.
+        Room object with the information about the room properties. If it has
+        a `wall_absorption`, the coefficients of each wall and octave band are
+        used, otherwise the mean absorption coefficient.
     source_position : array-like
         Vector with length 3 corresponding to the source's position (x, y, z)
         in meters.
@@ -207,11 +58,6 @@ def generate_synthetic_rir(
     apply_bandpass : bool, optional
         When `True`, a bandpass filter is applied to signal in order to obtain
         a realistic audio representation of the RIR. Default: `True`.
-    use_detailed_absorption : bool, optional
-        When `True`, The detailed absorption data of the room is used to
-        generate the impulse response: every octave band is computed with the
-        absorption of each wall, and the bands are joined with zero-phase
-        crossovers. Default: `False`.
     max_order : int, optional
         Limit for the order of the reflections in each direction. Pass `None`
         to regard all reflections that arrive within the total length.
@@ -221,6 +67,13 @@ def generate_synthetic_rir(
         `add_noise_reverberant_tail=True`, so that the output can be
         reproduced. Pass None to use a new, unpredictably seeded generator.
         Default: None.
+    source_directivity : Directivity, None, optional
+        Directivity and orientation of the source. The level of the direct sound
+        on its axis is the one of an omnidirectional source. Pass None for an
+        omnidirectional source. Default: None.
+    receiver_directivity : Directivity, None, optional
+        Directivity and orientation of the receiver. Pass None for an
+        omnidirectional receiver. Default: None.
 
     Returns
     -------
@@ -241,8 +94,8 @@ def generate_synthetic_rir(
     """
     assert sampling_rate_hz is not None, "Sampling rate can not be None"
     assert type(room) is ShoeboxRoom, "Room must be of type ShoeboxRoom"
-    source_position = np.asarray(source_position)
-    receiver_position = np.asarray(receiver_position)
+    source_position = np.asarray(source_position, dtype=np.float64)
+    receiver_position = np.asarray(receiver_position, dtype=np.float64)
     assert room.check_if_in_room(source_position), (
         "Source is not located inside the room"
     )
@@ -255,14 +108,11 @@ def generate_synthetic_rir(
 
     total_length_samples = int(total_length_seconds * sampling_rate_hz)
 
-    if use_detailed_absorption:
-        assert hasattr(room, "detailed_absorption"), (
-            "Given room has no detailed absorption dictionary"
-        )
-        alpha = room.detailed_absorption["absorption_matrix"]
-        t60_s = room.detailed_absorption["t60_s_per_frequency"]
+    if room.wall_absorption is not None:
+        alpha = room.wall_absorption.coefficients
+        t60_s = room.wall_absorption.t60_s
     else:
-        alpha = room.absorption_coefficient
+        alpha = np.full((6, 1), room.absorption_coefficient)
         t60_s = np.array([room.t60_s])
 
     bands = _generate_rir(
@@ -273,31 +123,24 @@ def generate_synthetic_rir(
         length_samples=total_length_samples,
         mo=max_order,
         sr=sampling_rate_hz,
+        source_directivity=source_directivity,
+        receiver_directivity=receiver_directivity,
     )
 
     # Add decaying noise as reverberant tail
     if add_noise_reverberant_tail:
         if getattr(room, "mixing_time_s", None) is None:
             room.get_mixing_time(True, n_reflections=1000)
+        direct_s = np.linalg.norm(source_position - receiver_position) / _SPEED_OF_SOUND
+        start = int((direct_s + room.mixing_time_s) * sampling_rate_hz + 0.5)
         generator = _get_rng(rng)
+        t60_s = _expand_bands(t60_s, bands.shape[1])
         for band, t60_band in zip(bands.T, t60_s, strict=True):
             _add_reverberant_tail_noise(
-                band, room.mixing_time_s, t60_band, sr=sampling_rate_hz, rng=generator
+                band, start, t60_band, sampling_rate_hz, generator
             )
 
-    # Join the bands with zero-phase Linkwitz-Riley crossovers (a Butterworth
-    # filter forwards and backwards), from the highest band downwards. The
-    # high-pass of such a crossover is what the low-pass leaves
-    rir = bands[:, -1]
-    if bands.shape[1] > 1:
-        crossovers_hz = room.detailed_absorption["center_frequencies"][:-1] * 2**0.5
-        assert crossovers_hz[-1] < sampling_rate_hz / 2, (
-            "The sampling rate is too low for the bands of the detailed absorption"
-        )
-        for ind in reversed(range(len(crossovers_hz))):
-            low = butter(6, crossovers_hz[ind], fs=sampling_rate_hz, output="sos")
-            rir = rir + sosfiltfilt(low, bands[:, ind] - rir)
-
+    rir = _join_bands(bands, sampling_rate_hz)
     rir_output = ImpulseResponse(None, rir, sampling_rate_hz)
 
     # Bandpass signal in order to have a realistic audio signal representation
@@ -315,3 +158,174 @@ def generate_synthetic_rir(
         )
 
     return rir_output
+
+
+def _generate_rir(
+    room_dim: NDArray[np.float64],
+    alpha: NDArray[np.float64],
+    s_pos: NDArray[np.float64],
+    r_pos: NDArray[np.float64],
+    length_samples: int,
+    mo: int | None,
+    sr: int,
+    source_directivity: Directivity | None = None,
+    receiver_directivity: Directivity | None = None,
+) -> NDArray[np.float64]:
+    """Generate RIR using image source model according to Brinkmann, et al.
+    All reflections that arrive within the length are regarded.
+
+    Parameters
+    ----------
+    room_dim : NDArray[np.float64]
+        Room dimensions in meters.
+    alpha : NDArray[np.float64]
+        Absorption coefficients of the walls with shape (wall, band). The walls
+        are ordered as in `Wall`.
+    s_pos : NDArray[np.float64]
+        Source position.
+    r_pos : NDArray[np.float64]
+        Receiver position.
+    length_samples : int
+        Length of the RIR in samples.
+    mo : int, None
+        Maximum order of reflections in each direction. None: no limit.
+    sr : int
+        Sampling rate in Hz.
+    source_directivity, receiver_directivity : Directivity, None, optional
+        None: omnidirectional. Default: None.
+
+    Returns
+    -------
+    rir : NDArray[np.float64]
+        Time vector of the RIR with shape (time sample, band). The number of
+        bands is the highest one of the walls and the directivities.
+
+    References
+    ----------
+    - Brinkmann, Fabian & Erbes, Vera & Weinzierl, Stefan. (2018). Extending
+      the closed form image source model for source directivity.
+
+    """
+    assert alpha.ndim == 2 and alpha.shape[0] == 6, (
+        "Wrong shape for absorption coefficients"
+    )
+    directivities = [
+        d
+        for d in (source_directivity, receiver_directivity)
+        if d is not None and any(p != 1 for p in d.coefficients)
+    ]
+    number_of_bands = max([alpha.shape[1]] + [d.number_of_bands for d in directivities])
+    reflection = np.sqrt(1 - _expand_bands(alpha, number_of_bands))
+
+    # Farthest image that is still rounded to a sample of the RIR
+    radius = (length_samples - 0.5) * _SPEED_OF_SOUND / sr
+
+    # The images form a grid (Eq. 2): their coordinates relative to the
+    # receiver, their part of the projections on the orientations, and the
+    # reflections at the two walls of each axis are independent of the other
+    # axes.
+    coordinates, gains = [], []
+    projections: list[list[NDArray[np.float64]]] = [[] for _ in directivities]
+    for axis in range(3):
+        beta_1, beta_2 = reflection[2 * axis], reflection[2 * axis + 1]
+        limit = int(np.ceil(radius / (2 * room_dim[axis]))) + 1
+        if mo is not None:
+            limit = min(limit, mo)
+        order = np.arange(-limit, limit + 1)[:, None]
+        u = np.array([0, 1])
+        x = (1 - 2 * u) * s_pos[axis] - r_pos[axis] + 2 * order * room_dim[axis]
+        gain = beta_1[:, None, None] ** np.abs(order - u) * beta_2[
+            :, None, None
+        ] ** np.abs(order)
+        near = np.abs(x) < radius
+        coordinates.append(x[near])
+        gains.append(gain[:, near])
+        for directivity, projection in zip(directivities, projections, strict=True):
+            o = directivity.orientation.vector[axis]
+            # Sound arrives from the direction of the image. It leaves the image
+            # towards the receiver, and the image is mirrored for odd orders
+            direction = x if directivity is receiver_directivity else -x * (1 - 2 * u)
+            projection.append((direction * o)[near])
+
+    # All combinations of two axes, sorted by their distance
+    (x, y, z), (gain_x, gain_y, gain_z) = coordinates, gains
+    yz = (y[:, None] ** 2 + z**2).ravel()
+    order_yz = np.argsort(yz)
+    yz = yz[order_yz]
+    gain_yz = (gain_y[:, :, None] * gain_z[:, None, :]).reshape(number_of_bands, -1)
+    gain_yz = gain_yz[:, order_yz]
+    projections_yz = [
+        (p_y[:, None] + p_z).ravel()[order_yz] for _, p_y, p_z in projections
+    ]
+
+    # Core computation (Eq. 1) for the images inside the radius. Several can
+    # arrive in the same sample
+    rir = np.zeros((length_samples, number_of_bands))
+    for ind, x_image in enumerate(x):
+        n = np.searchsorted(yz, radius**2 - x_image**2)
+        distance = np.sqrt(x_image**2 + yz[:n])
+        samples = (distance * sr / _SPEED_OF_SOUND + 0.5).astype(np.int64)
+        spreading = 1 / (4 * np.pi * distance)
+        cosines = [
+            (p[0][ind] + p_yz[:n]) / distance
+            for p, p_yz in zip(projections, projections_yz, strict=True)
+        ]
+        for band in range(number_of_bands):
+            weights = gain_x[band, ind] * gain_yz[band, :n] * spreading
+            for directivity, cosine in zip(directivities, cosines, strict=True):
+                c = directivity.coefficients
+                p = c[min(band, len(c) - 1)]
+                weights *= p + (1 - p) * cosine
+            rir[:, band] += np.bincount(samples, weights, length_samples)[
+                :length_samples
+            ]
+    return rir
+
+
+def _add_reverberant_tail_noise(
+    rir: NDArray[np.float64],
+    start: int,
+    t60: float,
+    sr: int,
+    rng: np.random.Generator,
+) -> None:
+    """Adds a reverberant tail as noise to an IR, in the samples without
+    reflections.
+
+    Parameters
+    ----------
+    rir : NDArray[np.float64]
+        Impulse response as 1D-array. It is changed.
+    start : int
+        First sample of the tail, where the late reflections start.
+    t60 : float
+        Reverberation time in seconds.
+    sr : int
+        Sampling rate in Hz.
+    rng : numpy.random.Generator
+        Generator for the noise tail.
+
+    """
+    # Find right amplitude by looking at a window around start of noise, or at
+    # the next reflections if there are none in it
+    half_window = 50
+    reflections = rir[max(start - half_window, 0) :]
+    window = reflections[: 2 * half_window]
+    window = window[window != 0]
+    if len(window) == 0:
+        window = reflections[reflections != 0][:10]
+    if start >= len(rir) or len(window) == 0:
+        return
+
+    # Generate decaying noise (normalized)
+    noise_length = len(rir) - start
+    noise = np.abs(rng.normal(0, 1, noise_length))
+    delta = 0.02 * 343 / t60
+    noise *= np.exp(-delta * np.arange(noise_length) / sr)
+    noise /= np.max(noise)
+    noise *= np.median(np.abs(window)) * 0.5
+
+    # Apply noise
+    tail = rir[start:]
+    empty = tail == 0
+    tail[empty] = noise[empty]

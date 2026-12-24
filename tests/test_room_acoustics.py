@@ -6,6 +6,13 @@ import pytest
 import scipy.signal as sig
 
 import dsptoolbox as dsp
+from dsptoolbox.room_acoustics import (
+    AbsorptionMaterial,
+    Directivity,
+    DirectivityPattern,
+    Orientation,
+    Wall,
+)
 
 _rng = np.random.default_rng(1)
 
@@ -271,14 +278,10 @@ class TestRoomAcousticsModule:
             sampling_rate_hz=44100,
             apply_bandpass=False,
             add_noise_reverberant_tail=False,
-            use_detailed_absorption=False,
             max_order=None,
         )
-        d = {}
-        for i in ["north", "south", "east", "west", "floor", "ceiling"]:
-            d[i] = _rng.uniform(0.94, 0.96, size=4)
-        r.add_detailed_absorption(d)
-        # Use max order, detailed absorption, reverberant tail and bandpass
+        r.set_wall_absorption({w: _rng.uniform(0.94, 0.96, size=4) for w in Wall})
+        # Use max order, wall absorption, reverberant tail and bandpass
         # (they are all independent from each other)
         dsp.room_acoustics.generate_synthetic_rir(
             room=r,
@@ -288,68 +291,62 @@ class TestRoomAcousticsModule:
             sampling_rate_hz=44100,
             apply_bandpass=True,
             add_noise_reverberant_tail=True,
-            use_detailed_absorption=True,
             max_order=4,
         )
 
     @pytest.mark.parametrize("dimensions", [(9, 5, 2.5), (2.4, 3, 30)])
-    def test_generate_synthetic_rir_contains_all_images(self, dimensions):
-        # Against the sum over single images, with other walls in each band
+    @pytest.mark.parametrize("directive", [False, True])
+    def test_generate_synthetic_rir_contains_all_images(self, dimensions, directive):
+        # Against the sum over single images, with other walls and directivities
+        # in each band
         fs, length = 16000, 800
         dimensions = np.array(dimensions, dtype=float)
         source, receiver = 0.2 * dimensions, 0.7 * dimensions
-        room = dsp.room_acoustics.ShoeboxRoom(dimensions, t60_s=0.2)
-        names = ["west", "south", "floor", "east", "north", "ceiling"]
-        absorption = {n: _rng.uniform(0.1, 0.9, 2) for n in names}
-        passed = dict(absorption)
-        room.add_detailed_absorption(passed)
-        assert passed.keys() == absorption.keys()  # it is not changed
+        alpha = _rng.uniform(0.1, 0.9, (6, 2))
+        source_d = Directivity([0.7, 0.2], Orientation(25, 40)) if directive else None
+        receiver_d = Directivity(0.4, Orientation(-130, -20)) if directive else None
         expected = np.zeros((length, 2))
         limit = int(np.ceil(length / fs * 343 / 2 / np.min(dimensions))) + 1
         for order in np.ndindex(*3 * [2 * limit + 1]):
             order = np.array(order) - limit
             for u in np.ndindex(2, 2, 2):
-                u = np.array(u)
-                image = (1 - 2 * u) * source + 2 * order * dimensions
-                distance = np.linalg.norm(image - receiver)
+                mirrored = 1 - 2 * np.array(u)
+                arrival = mirrored * source + 2 * order * dimensions - receiver
+                distance = np.linalg.norm(arrival)
                 sample = int(distance * fs / 343 + 0.5)
                 if sample >= length:
                     continue
                 gain = 1 / (4 * np.pi * distance)
-                exponents = np.concatenate([np.abs(order - u), np.abs(order)])
-                for name, exponent in zip(names, exponents, strict=True):
-                    gain = gain * (1 - absorption[name]) ** (exponent / 2)
+                for axis in range(3):
+                    lower, upper = np.sqrt(1 - alpha[2 * axis : 2 * axis + 2])
+                    gain = gain * lower ** abs(order[axis] - u[axis])
+                    gain = gain * upper ** abs(order[axis])
+                if directive:
+                    # The last segment of the path is reversed and unfolded
+                    gain = gain * source_d.get_gain(-arrival * mirrored)
+                    gain = gain * receiver_d.get_gain(arrival)
                 expected[sample] += gain
-        backend = dsp.room_acoustics.image_sources
-        rir = backend._generate_rir(
-            dimensions,
-            room.detailed_absorption["absorption_matrix"],
-            source,
-            receiver,
-            length,
-            None,
-            fs,
+        rir = dsp.room_acoustics.image_sources._generate_rir(
+            dimensions, alpha, source, receiver, length, None, fs, source_d, receiver_d
         )
         np.testing.assert_allclose(rir, expected, atol=1e-12)
 
-    def test_generate_synthetic_rir_detailed_absorption(self):
+    def test_generate_synthetic_rir_wall_absorption(self):
         fs = 48000
-        walls = ["north", "south", "east", "west", "floor", "ceiling"]
         positions = [1, 1.2, 1.2], [4.2, 2.9, 1.2]
         room = dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], None, 0.3)
         generate = dsp.room_acoustics.generate_synthetic_rir
         plain = generate(room, *positions, fs, 0.5).time_data[:, 0]
         # The same absorption everywhere: with one band and with seven
         for alpha in (0.3, np.full(7, 0.3)):
-            room.add_detailed_absorption({w: alpha for w in walls})
-            rir = generate(room, *positions, fs, 0.5, use_detailed_absorption=True)
-            error = np.sum((rir.time_data[:, 0] - plain) ** 2) / np.sum(plain**2)
-            assert error < 1e-6
+            room.set_wall_absorption({w: alpha for w in Wall})
+            rir = generate(room, *positions, fs, 0.5)
+            np.testing.assert_allclose(rir.time_data[:, 0], plain, atol=1e-12)
 
         # Every band decays with its own absorption, over the whole length
         alpha = np.array([0.08, 0.3, 0.3, 0.3])
-        room.add_detailed_absorption({w: alpha for w in walls})
-        rir = generate(room, *positions, fs, 1.5, use_detailed_absorption=True)
+        room.set_wall_absorption({w: alpha for w in Wall})
+        rir = generate(room, *positions, fs, 1.5)
         for f_hz, a in ((100, 0.08), (2000, 0.3)):
             low = dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], None, a)
             alone = generate(low, *positions, fs, 1.5)
@@ -361,6 +358,98 @@ class TestRoomAcousticsModule:
             np.testing.assert_allclose(
                 np.sum(got[late] ** 2), np.sum(expected[late] ** 2), rtol=0.05
             )
+
+        # Bands above the Nyquist frequency are ignored
+        room.set_wall_absorption({w: np.full(8, 0.3) for w in Wall})
+        assert np.all(np.isfinite(generate(room, *positions, 8000, 0.5).time_data))
+
+    def test_generate_synthetic_rir_directivity(self):
+        fs = 48000
+        source, receiver = np.array([1, 1.2, 1.2]), np.array([4.2, 2.9, 1.6])
+        room = dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], None, 0.3)
+        direct = int(np.linalg.norm(source - receiver) * fs / 343 + 0.5)
+
+        def generate(**directivities):
+            return dsp.room_acoustics.generate_synthetic_rir(
+                room, source, receiver, fs, 0.2, **directivities
+            ).time_data[:, 0]
+
+        omni = generate()
+        P = DirectivityPattern
+        same = generate(source_directivity=Directivity([P.Omnidirectional] * 3))
+        np.testing.assert_array_equal(same, omni)
+
+        towards = Orientation.towards(source, receiver)
+        away = Orientation.towards(receiver, source)
+        for name, on_axis, behind in (
+            ("source_directivity", towards, away),
+            ("receiver_directivity", away, towards),
+        ):
+            front = generate(**{name: Directivity(P.Cardioid, on_axis)})
+            back = generate(**{name: Directivity(P.Cardioid, behind)})
+            assert np.isclose(front[direct], omni[direct])
+            assert np.isclose(back[direct], 0, atol=1e-12)
+            # Both cardioids add up to the omnidirectional pattern
+            np.testing.assert_allclose(front + back, omni, atol=1e-12)
+            # The rest of the energy follows the directivity factor
+            diffuse = slice(direct + int(0.03 * fs), None)
+            ratio = np.sum(omni[diffuse] ** 2) / np.sum(front[diffuse] ** 2)
+            assert 2 < ratio < 4.5
+
+        # Omnidirectional at low frequencies, cardioid above
+        by_band = Directivity([1.0, 1.0, 0.5, 0.5], away)
+        rir = generate(receiver_directivity=by_band)
+        cardioid = generate(receiver_directivity=Directivity(P.Cardioid, away))
+        for band, expected in (([50, 200], omni), ([1000, 10000], cardioid)):
+            sos = sig.butter(4, band, "band", fs=fs, output="sos")
+            got, expected = (sig.sosfiltfilt(sos, x) for x in (rir, expected))
+            assert np.sum((got - expected) ** 2) < 1e-2 * np.sum(expected**2)
+
+    def test_directivity(self):
+        P = DirectivityPattern
+        orientation = Orientation.from_vector([0, 2, 2])
+        assert np.isclose(orientation.azimuth_deg, 90)
+        assert np.isclose(orientation.elevation_deg, 45)
+        np.testing.assert_allclose(
+            orientation.vector, [0, 0.5**0.5, 0.5**0.5], atol=1e-15
+        )
+        np.testing.assert_allclose(
+            Orientation.towards([1, 1, 1], [0, 1, 1]).vector, [-1, 0, 0], atol=1e-15
+        )
+        d = Directivity([P.Omnidirectional, P.Cardioid, 0.0], orientation)
+        axis = orientation.vector
+        np.testing.assert_allclose(
+            d.get_gain([3 * axis, -axis, [1, 0, 0]]),
+            [[1, 1, 1], [1, 0, -1], [1, 0.5, 0]],
+            atol=1e-15,
+        )
+        # Against the mean over the sphere
+        x = _rng.normal(size=(200_000, 3))
+        np.testing.assert_allclose(
+            d.directivity_factor, 1 / np.mean(d.get_gain(x) ** 2, axis=0), rtol=0.02
+        )
+        index = Directivity(P.Hypercardioid).directivity_index_db
+        assert np.isclose(index, 10 * np.log10(4))
+        for wrong in (1.2, [], [0.5] * 9):
+            with pytest.raises(AssertionError):
+                Directivity(wrong)
+        with pytest.raises(AssertionError):
+            Orientation(0, 100)
+
+    def test_noise_tail_without_reflections_at_mixing_time(self):
+        # Some positions have no reflection close to the start of the tail
+        room = dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], 0.5)
+        rng = np.random.default_rng(1)
+        for _ in range(60):
+            source, receiver = rng.uniform(0.3, [5.7, 4.2, 2.5], (2, 3))
+            rir = dsp.room_acoustics.generate_synthetic_rir(
+                room, source, receiver, 48000, 0.2, True, rng=0
+            )
+            assert np.all(np.isfinite(rir.time_data))
+        # Shorter than the mixing time
+        dsp.room_acoustics.generate_synthetic_rir(
+            room, [1, 1, 1], [5, 4, 2], 48000, 0.01, True
+        )
 
     def test_generate_synthetic_rir_adds_coincident_reflections(self):
         # In the middle of the room, reflections of opposite walls coincide
@@ -388,19 +477,53 @@ class TestRoomAcousticsModule:
         with pytest.raises(AssertionError):
             dsp.room_acoustics.ShoeboxRoom([10, 10, 10], t60_s=0.01)
 
-        # Check detailed absorption, it should deliver the same value as the
-        # mean absorption when all given coefficients are the same
+    def test_wall_absorption(self):
+        # It should deliver the same value as the mean absorption when all
+        # given coefficients are the same
         r = dsp.room_acoustics.ShoeboxRoom([3, 4, 5], None, 0.97)
-        d = {}
-        for i in ["north", "south", "east", "west", "floor", "ceiling"]:
-            d[i] = 0.97
-        old_value = r.t60_s
-        r.add_detailed_absorption(d)
+        old_value, schroeder = r.t60_s, r.schroeders_frequency
+        r.set_wall_absorption({w: 0.97 for w in Wall})
         assert np.isclose(old_value, r.t60_s)
-        schroeder = r.schroeders_frequency
-        r.add_detailed_absorption({w: 0.5 for w in d})
+        r.set_wall_absorption({w: 0.5 for w in Wall})
         assert np.isclose(r.t60_s, old_value * 0.97 / 0.5)
         assert np.isclose(r.schroeders_frequency, schroeder * np.sqrt(0.97 / 0.5))
+
+        # Materials and coefficients with different numbers of bands
+        glass = AbsorptionMaterial.GlassPane
+        walls = {w: 0.1 for w in Wall} | {Wall.East: glass, Wall.Floor: [0.2, 0.4]}
+        r = dsp.room_acoustics.ShoeboxRoom([3, 4, 5], wall_absorption=walls)
+        a = r.wall_absorption
+        assert a.number_of_bands == 7
+        np.testing.assert_array_equal(a.center_frequencies_hz[[0, -1]], [125, 8000])
+        np.testing.assert_array_equal(a.coefficients[1], glass.coefficients)
+        np.testing.assert_array_equal(a.coefficients[4], [0.2] + [0.4] * 6)
+        # Areas: east 4 x 5, floor 3 x 4, all others 62
+        area = 20 * np.array(glass.coefficients) + 12 * a.coefficients[4] + 62 * 0.1
+        np.testing.assert_allclose(a.equivalent_area_m2, area)
+        np.testing.assert_allclose(a.t60_s, 0.161 * 60 / area)
+        r.get_analytical_transfer_function(
+            [1, 1, 1], [2, 2, 2], np.linspace(50, 200, 20), 3, generate_plot=False
+        )
+
+        for wrong in (
+            {Wall.East: 0.5},
+            {w: 1.1 for w in Wall},
+            {w: 0.0 for w in Wall},
+            {w: [0.1] * 9 for w in Wall},
+        ):
+            with pytest.raises(AssertionError):
+                r.set_wall_absorption(wrong)
+        with pytest.raises(AssertionError):
+            dsp.room_acoustics.ShoeboxRoom([3, 4, 5], 0.5, wall_absorption=walls)
+
+    def test_absorption_materials(self):
+        for material in AbsorptionMaterial:
+            assert len(material.coefficients) in (6, 7)
+            assert all(0 < a <= 1 for a in material.coefficients)
+            assert material.category and material.description
+        # Equal values would make one material an alias of another
+        assert len(AbsorptionMaterial) == len(AbsorptionMaterial.__members__)
+        assert np.isclose(AbsorptionMaterial.CarpetThin.mean_coefficient, 0.1675)
 
     def test_descriptors(self):
         dsp.room_acoustics.descriptors(
