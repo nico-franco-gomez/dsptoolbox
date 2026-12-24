@@ -859,3 +859,35 @@ def test_mid_side_is_reversible():
     np.testing.assert_allclose(y.time_data[:, 1], 0.0, atol=1e-16)
     back = dsp.transforms.stereo_mid_side(mid_side, False)
     np.testing.assert_allclose(back.time_data, x, atol=1e-15)
+
+
+@pytest.mark.parametrize(
+    "window_length, overlap, window, scaling",
+    [
+        # The overlap is rounded to samples
+        (1000, 90.0, dsp.Window.Hann, dsp.SpectrumScaling.FFTBackward),
+        (255, 50.0, dsp.Window.Hann, dsp.SpectrumScaling.FFTBackward),
+        (256, 0.0, dsp.Window.Boxcar, dsp.SpectrumScaling.FFTBackward),
+        (256, 50.0, dsp.Window.Hann, dsp.SpectrumScaling.AmplitudeSpectrum),
+        (255, 50.0, dsp.Window.Hann, dsp.SpectrumScaling.AmplitudeSpectralDensity),
+    ],
+)
+def test_istft_round_trip_of_all_frame_layouts(window_length, overlap, window, scaling):
+    x = np.random.default_rng(0).normal(0.05, 0.1, (4000, 2))
+    s = dsp.Signal(None, x, 8000).set_spectrogram_parameters(
+        window_length_samples=window_length,
+        window_type=window,
+        overlap_percent=overlap,
+        scaling=scaling,
+    )
+    stft = s.get_spectrogram()[2]
+    y = dsp.transforms.istft(stft, original_signal=s)
+    np.testing.assert_allclose(y.time_data, x, atol=1e-12)
+
+
+def test_istft_needs_a_phase():
+    s = dsp.Signal(None, np.ones(4000) * 0.1, 8000).set_spectrogram_parameters(
+        scaling=dsp.SpectrumScaling.PowerSpectrum
+    )
+    with pytest.raises(AssertionError):
+        dsp.transforms.istft(s.get_spectrogram()[2], original_signal=s)

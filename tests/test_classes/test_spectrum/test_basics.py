@@ -407,3 +407,73 @@ class TestSpectrumFromKnownData:
         upper = spectrum.trim(400.0, None)
         np.testing.assert_array_equal(upper.frequency_vector_hz, self.f[4:])
         np.testing.assert_array_equal(upper.spectral_data, data[4:])
+
+
+class TestTimeDataOfOddLengths:
+    fs_hz = 48000
+
+    @pytest.mark.parametrize("length", [400, 401])
+    def test_round_trip_keeps_the_length(self, length):
+        """An odd length has no bin at Nyquist."""
+        x = np.random.default_rng(0).normal(0, 0.1, (length, 2))
+        s = dsp.Signal(None, x, self.fs_hz).set_spectrum_parameters(
+            method=dsp.SpectrumMethod.FFT, pad_to_fast_length=False
+        )
+        y = dsp.Spectrum.from_signal(s, True).to_signal(self.fs_hz)
+        np.testing.assert_allclose(y.time_data, x, atol=1e-12)
+
+
+class TestInterpolationEdges:
+    f = np.array([1.0, 2.0, 3.0])
+    data = np.array([[1j, 2.0], [2.0, 1.0], [3.0, -1.0 + 1j]])
+    outside = np.array([0.5, 4.0])
+
+    @pytest.mark.parametrize("scheme", list(dsp.InterpolationScheme))
+    @pytest.mark.parametrize("domain", list(dsp.InterpolationDomain))
+    def test_values_outside_of_the_range(self, scheme, domain):
+        handling = dsp.InterpolationEdgeHandling
+        spectrum = dsp.Spectrum(self.f, self.data)
+        output = (
+            dsp.SpectrumType.Complex
+            if domain.is_complex()
+            else dsp.SpectrumType.Magnitude
+        )
+        edges = self.data[[0, -1]]
+        for mode, expected in (
+            (handling.Extend, edges if domain.is_complex() else np.abs(edges)),
+            (handling.ZeroPad, np.zeros((2, 2))),
+            (handling.OnePad, np.ones((2, 2))),
+        ):
+            result = spectrum.set_interpolator_parameters(
+                domain, scheme, mode
+            ).get_interpolated_spectrum(self.outside, output)
+            np.testing.assert_allclose(result, expected, atol=1e-12)
+
+
+def test_trim_above_the_range_keeps_the_nearest_bin():
+    """As below the range: the bins that enclose the limits."""
+    spectrum = dsp.Spectrum(np.array([1.0, 2.0, 3.0]), np.ones(3))
+    np.testing.assert_array_equal(spectrum.trim(5.0, 6.0).frequency_vector_hz, [3.0])
+    np.testing.assert_array_equal(spectrum.trim(0.1, 0.5).frequency_vector_hz, [1.0])
+
+
+def test_normalized_spectrum_is_smoothed_for_power_scalings():
+    from dsptoolbox.helpers.spectrum_utilities import _get_normalized_spectrum
+
+    f = np.fft.rfftfreq(1000, 1 / 8000)
+    magnitude = 1 + 0.5 * np.random.default_rng(0).uniform(size=(len(f), 1))
+    results = [
+        _get_normalized_spectrum(
+            f,
+            magnitude**exponent,
+            exponent == 1,
+            None,
+            dsp.MagnitudeNormalization.NoNormalization,
+            3,
+            False,
+            False,
+        )[1]
+        for exponent in (1, 2)
+    ]
+    np.testing.assert_allclose(*results)
+    assert np.std(results[0]) < 0.5 * np.std(20 * np.log10(magnitude))

@@ -17,6 +17,7 @@ from ..classes.spectrum import Spectrum
 from ..helpers.other import _pad_trim
 from ..plots._style import _get_pyplot
 from ..standard._framed_signal_representation import _reconstruct_framed_signal
+from ..standard._spectral_methods import _get_overlap_samples
 from ..standard.enums import FilterBankMode, FilterPassType
 from ..standard.gain_and_level import rms
 from ..standard.parameters import SpectrogramParameters
@@ -85,6 +86,7 @@ def istft(
       that the original signal was zero-padded in the end. If the original
       signal is passed, the output will have the same length. If not, it might
       be longer by an amount of samples smaller than a window size.
+    - The power scalings discard the phase, so that they cannot be inverted.
     - It is important to notice that if the original signal was detrended,
       this can not be recovered and might lead to small distortions in the
       reconstructed one.
@@ -116,32 +118,36 @@ def istft(
             + "rate are needed"
         )
 
-    window = get_window(
-        parameters.window_type.to_scipy_format(),
-        parameters.window_length_samples,
+    assert parameters.scaling.is_amplitude_scaling(), (
+        "A power scaling has no phase, the STFT cannot be inverted"
     )
 
-    td_framed = np.fft.irfft(
-        stft,
-        axis=0,
-        n=parameters.fft_length_samples,
-        norm=parameters.scaling.fft_norm(),
-    )
-    td_framed = td_framed[: parameters.window_length_samples, ...]
+    window_length = parameters.window_length_samples
+    fft_length = parameters.fft_length_samples or window_length
+    window = get_window(parameters.window_type.to_scipy_format(), window_length)
+
     if parameters.scaling.has_physical_units():
         assert isinstance(sampling_rate_hz, int)
-        assert parameters.fft_length_samples is not None
-        td_framed /= parameters.scaling.get_scaling_factor(
-            parameters.fft_length_samples, sampling_rate_hz, window
+        stft = stft / parameters.scaling.get_scaling_factor(
+            fft_length, sampling_rate_hz, window
         )
+        # DC and Nyquist appear only once in the one-sided spectrum
+        stft[0, ...] *= 2**0.5
+        if fft_length % 2 == 0:
+            stft[-1, ...] *= 2**0.5
+
+    td_framed = np.fft.irfft(
+        stft, axis=0, n=fft_length, norm=parameters.scaling.fft_norm()
+    )
+    td_framed = td_framed[:window_length, ...]
 
     # Reconstruct from framed representation to continuous
-    step = int((1 - parameters.overlap_percent / 100) * len(window))
+    overlap = _get_overlap_samples(parameters.overlap_percent, window_length)
+    step = window_length - overlap
 
     if parameters.padding:
         td = _reconstruct_framed_signal(td_framed, step_size=step, window=window)
-        overlap = int(parameters.overlap_percent / 100 * len(window))
-        td = td[overlap:-overlap, :]
+        td = td[overlap : len(td) - overlap, :]
     else:
         extra_window = np.zeros_like(td_framed[:, 0, :])[:, np.newaxis, :]
         td_framed = np.append(extra_window, td_framed, axis=1)

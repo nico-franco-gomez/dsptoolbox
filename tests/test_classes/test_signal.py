@@ -618,3 +618,12 @@ class TestComplexTimeData:
         combined = self.signal.append_signals([real])
         np.testing.assert_array_equal(self._data(combined)[:, :3], self.x)
         np.testing.assert_array_equal(self._data(combined)[:, 3], self.x.real[:, 0])
+
+
+def test_spectrogram_without_cache_follows_the_parameters():
+    s = dsp.Signal(None, np.random.default_rng(0).normal(0, 0.1, 4000), 8000)
+    s.get_spectrogram()
+    s.activate_cache = False
+    s = s.set_spectrogram_parameters(window_length_samples=256)
+    for _ in range(2):
+        assert s.get_spectrogram()[2].shape[0] == 129

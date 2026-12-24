@@ -374,3 +374,12 @@ def test_transfer_function_of_channel_pairs():
         np.testing.assert_allclose(
             h.spectral_data[3:], np.tile(gains, (len(h) - 3, 1)), atol=1e-9
         )
+
+
+def test_average_of_the_spectra_of_any_length():
+    """1009 is a prime: the spectrum would be padded to a fast FFT length."""
+    x = np.random.default_rng(1).normal(0, 0.1, 1009)
+    average = dsp.transfer_functions.average_irs(
+        dsp.ImpulseResponse(None, np.stack([x, x], axis=1), 8000), time_average=False
+    )
+    np.testing.assert_allclose(average.time_data[:, 0], x, atol=1e-12)

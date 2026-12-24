@@ -193,6 +193,39 @@ Bugfix
   inverse FFT used the signal length, which shifted and smeared the impulse
   response for most lengths (with and without `padding`). The signals'
   spectrum parameters (e.g., scaling) no longer affect the result
+- The cross-spectral matrix of `Signal.get_csm` always contains squared
+  quantities (breaking for the amplitude scalings, such as the default
+  ``FFTBackward``): the square root that was taken halved the phase between the
+  channels and gave wrong levels and positions in all frequency-domain
+  beamformers. `AmplitudeSpectrum` now gives the same matrix as
+  `PowerSpectrum`. With the FFT method, the physical scalings were computed
+  for about a quarter of the length, and DC and the last bin were halved for all
+  scalings
+- Welch's method with `AmplitudeSpectrum` or `AmplitudeSpectralDensity` took the
+  square root of the scaling factor. The level was wrong by a factor that
+  depends on the window length (19 for 1024 samples)
+- Welch's method and the spectrogram remove the mean of each frame before the
+  window is applied. Before, a constant offset leaked into the next bins
+- Welch's method with an odd window length halved the last bin, which is not
+  Nyquist
+- `spectrum_parameters.smoothing` is also applied with Welch's method; it was
+  ignored. The smoothing of plots was ignored for power scalings
+- `transforms.istft` failed or was wrong for overlaps that are no integer number
+  of samples, without overlap, for odd window lengths and for
+  the scalings `AmplitudeSpectrum` and `AmplitudeSpectralDensity`. Power
+  scalings raise an error, since they contain no phase
+- `Signal.get_spectrogram` returned an outdated result after the cache was
+  deactivated
+- `Spectrum.to_signal` treated the spectra of signals with an odd length as if
+  they had an even one: the result was a sample shorter and distorted
+- `Spectrum.get_interpolated_spectrum` failed with `Extend` for the linear
+  scheme. For the complex domains, the values outside of the range had a wrong
+  phase or none
+- `Spectrum.trim` raised an `IndexError` for a lower limit above the range
+- `transfer_functions.average_irs(..., time_average=False)` was wrong for
+  lengths that are not fast for the FFT
+- `tools.reconstruct_from_framed_signal` and `tools.fractional_octave_smoothing`
+  modified the window (and the frames) of the caller
 
 Misc
 ~~~~

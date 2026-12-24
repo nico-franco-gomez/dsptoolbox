@@ -372,3 +372,19 @@ class TestPolyphase:
         np.testing.assert_array_equal(
             flipped[:, ::-1], _polyphase_decomposition(x, components)[0]
         )
+
+
+def test_windows_of_the_caller_are_not_modified():
+    x = np.random.default_rng(0).normal(0, 1, (500, 1))
+    window = sig.get_window("hann", 64)
+    frames = dsp.tools.framed_signal(x, 64, 16)
+    copies = window.copy(), frames.copy()
+    dsp.tools.reconstruct_from_framed_signal(frames, 16, window)
+    np.testing.assert_array_equal(window, copies[0])
+    np.testing.assert_array_equal(frames, copies[1])
+
+    window = np.ones(5)
+    dsp.tools.fractional_octave_smoothing(
+        x[:, 0], 1 / 12, 3, window_type=None, window_vec=window
+    )
+    np.testing.assert_array_equal(window, 1.0)

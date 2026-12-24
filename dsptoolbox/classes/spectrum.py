@@ -381,10 +381,14 @@ class Spectrum(SpectrumProcessing, MultichannelData):
 
         def __td_from_spec(
             spec: NDArray[np.complex128],
+            freqs_hz: NDArray[np.float64],
             length_seconds: float | None,
             sampling_rate_hz: int,
         ) -> Signal:
-            time_data = np.fft.irfft(spec, axis=0)
+            # An odd length has no bin at nyquist: the last one is half a bin below
+            below_nyquist = sampling_rate_hz / 2 - freqs_hz[-1]
+            is_odd = below_nyquist > (freqs_hz[-1] - freqs_hz[-2]) / 4
+            time_data = np.fft.irfft(spec, n=2 * (len(spec) - 1) + is_odd, axis=0)
             if length_seconds is not None:
                 length_samples = int(length_seconds * sampling_rate_hz + 0.5)
                 time_data = _pad_trim(time_data, length_samples)
@@ -399,7 +403,10 @@ class Spectrum(SpectrumProcessing, MultichannelData):
 
             if not (condition_sampling_rate or condition_start):
                 return __td_from_spec(
-                    self.spectral_data, length_seconds, sampling_rate_hz
+                    self.spectral_data,
+                    self.frequency_vector_hz,
+                    length_seconds,
+                    sampling_rate_hz,
                 )
 
             requested_freqs = np.arange(
@@ -423,7 +430,9 @@ class Spectrum(SpectrumProcessing, MultichannelData):
             requested_freqs, SpectrumType.Complex
         )
 
-        return __td_from_spec(spectrum, length_seconds, sampling_rate_hz)
+        return __td_from_spec(
+            spectrum, requested_freqs, length_seconds, sampling_rate_hz
+        )
 
     def sum_channels(self, power_sum: bool = True) -> Self:
         """Sum all channels of the spectrum and return new spectrum with single channel.
@@ -534,14 +543,19 @@ class Spectrum(SpectrumProcessing, MultichannelData):
             interp_data = np.abs(self.spectral_data)
             interp_data_imag = np.unwrap(np.angle(self.spectral_data), axis=0)
 
-        # Get edge values
+        # Get edge values, in the format of the output
+        left_val: float | NDArray
+        right_val: float | NDArray
         if self.__int_edges == InterpolationEdgeHandling.ZeroPad:
             left_val = right_val = 0.0
         elif self.__int_edges == InterpolationEdgeHandling.OnePad:
             left_val = right_val = 1.0
         else:  # "extend"
-            left_val = interp_data[0, ...]
-            right_val = interp_data[-1, ...]
+            edges = (
+                self.spectral_data if self.__int_domain.is_complex() else interp_data
+            )
+            left_val = edges[0, ...]
+            right_val = edges[-1, ...]
 
         # Interpolation and filling edges
         if self.__int_scheme != InterpolationScheme.Linear:
@@ -564,11 +578,6 @@ class Spectrum(SpectrumProcessing, MultichannelData):
                         requested_frequency
                     )
                 )
-
-            if np.any(inds_outside_left):
-                output[inds_outside_left, :] = left_val
-            if np.any(inds_outside_right):
-                output[inds_outside_right, :] = right_val
         else:
             output = np.zeros(
                 (len(requested_frequency), self.number_of_channels),
@@ -579,8 +588,6 @@ class Spectrum(SpectrumProcessing, MultichannelData):
                     requested_frequency,
                     self.frequency_vector_hz,
                     interp_data[:, ch],
-                    left=left_val,
-                    right=right_val,
                 )
                 # Complex handling
                 if self.__int_domain == InterpolationDomain.Complex:
@@ -588,8 +595,6 @@ class Spectrum(SpectrumProcessing, MultichannelData):
                         requested_frequency,
                         self.frequency_vector_hz,
                         interp_data_imag[:, ch],
-                        left=left_val,
-                        right=right_val,
                     )
                 elif self.__int_domain == InterpolationDomain.MagnitudePhase:
                     output[:, ch] = output[:, ch] * np.exp(
@@ -598,10 +603,11 @@ class Spectrum(SpectrumProcessing, MultichannelData):
                             requested_frequency,
                             self.frequency_vector_hz,
                             interp_data_imag[:, ch],
-                            left=left_val,
-                            right=right_val,
                         )
                     )
+
+        output[inds_outside_left, :] = left_val
+        output[inds_outside_right, :] = right_val
 
         # Output type
         if output_type == SpectrumType.Complex:

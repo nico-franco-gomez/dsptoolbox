@@ -628,8 +628,9 @@ class Signal(SignalProcessing, SignalPlots, MultichannelData):
             details. Default: WelchPeriodogram.
         smoothing : int, optional
             Smoothing across (`1/smoothing`) octave bands. It will only be
-            applied on the spectrum. Smoothes
-            magnitude AND phase. For accesing the smoothing algorithm, refer to
+            applied on the spectrum, not on the cross-spectral matrix of
+            Welch's method. Smoothes magnitude AND phase (if there is one).
+            For accesing the smoothing algorithm, refer to
             `dsptoolbox.tools.fractional_octave_smoothing()`.
             If smoothing is applied here, `Signal.get_spectrum()` returns
             the smoothed spectrum, but plotting ignores this parameter.
@@ -1032,6 +1033,18 @@ class Signal(SignalProcessing, SignalPlots, MultichannelData):
                     self._spectrum_parameters.scaling,
                 )
                 fft_length = self._spectrum_parameters.window_length_samples
+
+                # Smoothing of the magnitude, also for the power scalings
+                if self._spectrum_parameters.smoothing != 0:
+                    amplitude = self.spectrum_scaling.is_amplitude_scaling()
+                    spectrum = _fractional_octave_smoothing(
+                        spectrum if amplitude else spectrum**0.5,
+                        None,
+                        self._spectrum_parameters.smoothing,
+                        clip_values=True,
+                    )
+                    if not amplitude:
+                        spectrum = spectrum**2
             else:  # FFT
                 fft_length = (
                     next_fast_len(self.length_samples, True)
@@ -1101,6 +1114,12 @@ class Signal(SignalProcessing, SignalPlots, MultichannelData):
         csm : NDArray[np.float64]
             Cross spectral matrix with shape (frequency, channels, channels).
 
+        Notes
+        -----
+        - The matrix always contains squared quantities. For the amplitude
+          scalings, the square of their factor is used, e.g.,
+          `AmplitudeSpectrum` gives the same matrix as `PowerSpectrum`.
+
         """
         assert self.number_of_channels > 1, (
             "Cross spectral matrix can only be computed when at least two "
@@ -1133,6 +1152,11 @@ class Signal(SignalProcessing, SignalPlots, MultichannelData):
                     sp,
                     old_scaling,
                     self.window if hasattr(self, "window") else None,
+                    (
+                        next_fast_len(self.length_samples, True)
+                        if self._spectrum_parameters.pad_to_fast_length
+                        else self.length_samples
+                    ),
                     self.sampling_rate_hz,
                 )
                 self.spectrum_scaling = old_scaling
@@ -1180,9 +1204,9 @@ class Signal(SignalProcessing, SignalPlots, MultichannelData):
                 self._spectrogram_parameters.padding,
                 self._spectrogram_parameters.scaling,
             )
-            self.__spectrogram_state_update = False
             if self.activate_cache:
                 self.spectrogram = deepcopy(spectrogram)
+                self.__spectrogram_state_update = False
             return spectrogram[0], spectrogram[1], spectrogram[2]
 
         return (

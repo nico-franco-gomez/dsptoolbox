@@ -347,7 +347,7 @@ def average_irs(
 
     if not time_average:
         # Obtain channel magnitude and phase spectra
-        _, sp = working.get_spectrum()
+        sp = np.fft.rfft(working.time_data, axis=0)
         mag = np.abs(sp)
         pha = np.unwrap(np.angle(sp), axis=0)
 

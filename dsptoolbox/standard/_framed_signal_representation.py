@@ -112,7 +112,7 @@ def _reconstruct_framed_signal(
                 "Window length does not match signal length"
             )
         assert isinstance(window, np.ndarray)
-        td_framed *= window[:, np.newaxis, np.newaxis]
+        td_framed = td_framed * window[:, np.newaxis, np.newaxis]
 
     total_length = int(
         step_size * td_framed.shape[1]

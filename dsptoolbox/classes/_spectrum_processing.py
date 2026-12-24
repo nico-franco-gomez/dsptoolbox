@@ -425,7 +425,10 @@ class SpectrumProcessing(MultichannelData):
                 ind_high += 1
                 ind_high = min(ind_high, self.number_frequency_bins)
             if f_lower_hz is not None:
-                if self.frequency_vector_hz[ind_low] != f_lower_hz:
+                if (
+                    ind_low == self.number_frequency_bins
+                    or self.frequency_vector_hz[ind_low] != f_lower_hz
+                ):
                     ind_low -= 1
                     ind_low = max(ind_low, 0)
         else:

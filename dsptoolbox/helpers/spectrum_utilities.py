@@ -248,15 +248,12 @@ def _get_normalized_spectrum(
     f = f[id1:id2]
 
     if smoothing != 0:
-        if is_amplitude_scaling:
-            mag_spectra = (
-                _fractional_octave_smoothing(mag_spectra, None, smoothing)
-                if is_amplitude_scaling
-                # Smoothing always in amplitude representation
-                else (
-                    _fractional_octave_smoothing(mag_spectra**0.5, None, smoothing) ** 2
-                )
-            )
+        mag_spectra = (
+            _fractional_octave_smoothing(mag_spectra, None, smoothing)
+            if is_amplitude_scaling
+            # Smoothing always in amplitude representation
+            else _fractional_octave_smoothing(mag_spectra**0.5, None, smoothing) ** 2
+        )
 
     mag_spectra_db = to_db(mag_spectra / scale_factor, is_amplitude_scaling, 500)
 
