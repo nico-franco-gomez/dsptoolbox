@@ -5,10 +5,6 @@ import pytest
 import scipy.signal as sig
 
 import dsptoolbox as dsp
-from dsptoolbox.helpers.polyphase import (
-    _polyphase_decomposition,
-    _polyphase_reconstruction,
-)
 
 _rng = np.random.default_rng(2)
 
@@ -348,30 +344,6 @@ class TestSmoothingAndInterpolation:
         frames = frames * sig.get_window("hann", 64)[:, None, None]
         y = dsp.tools.reconstruct_from_framed_signal(frames, 16, "hann", length)
         np.testing.assert_allclose(y[64:-64], x[64:-64], atol=1e-12)
-
-
-class TestPolyphase:
-    @pytest.mark.parametrize("components", [2, 3, 5])
-    def test_components_and_reconstruction(self, components):
-        """Component k holds the samples k, k+n, k+2n...; the reconstruction
-        interleaves them again. A length that is no multiple of n is padded at
-        the beginning."""
-        x = np.random.default_rng(0).normal(0, 1, (5 * components, 2))
-        poly, _ = _polyphase_decomposition(x, components)
-        for k in range(components):
-            np.testing.assert_array_equal(poly[:, k], x[k::components])
-        np.testing.assert_array_equal(_polyphase_reconstruction(poly), x)
-
-        poly, padding = _polyphase_decomposition(x[1:], components)
-        assert padding == 1
-        restored = _polyphase_reconstruction(poly)
-        np.testing.assert_array_equal(restored[0], 0.0)
-        np.testing.assert_array_equal(restored[1:], x[1:])
-
-        flipped, _ = _polyphase_decomposition(x, components, flip=True)
-        np.testing.assert_array_equal(
-            flipped[:, ::-1], _polyphase_decomposition(x, components)[0]
-        )
 
 
 def test_windows_of_the_caller_are_not_modified():

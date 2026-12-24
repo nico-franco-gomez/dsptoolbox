@@ -15,7 +15,7 @@ from ..helpers.gain_and_level import to_db
 from ..helpers.other import find_nearest_points_index_in_vector
 from ..plots import general_plot
 from ..standard.enums import MagnitudeNormalization
-from .filter_helpers import _group_delay_filter
+from .filter_helpers import _group_delay_filter, _sos_to_ba
 from .impulse_response import ImpulseResponse
 from .plots import _zp_plot
 
@@ -145,7 +145,7 @@ class FilterPlots:
         """
         length_samples = self._adapt_length_to_order(length_samples)
         if hasattr(self, "sos"):
-            ba = sig.sos2tf(self.sos)
+            ba = _sos_to_ba(self.sos)
         else:
             ba = self.ba
         f, gd = _group_delay_filter(ba, length_samples, self.sampling_rate_hz)

@@ -226,6 +226,28 @@ Bugfix
   lengths that are not fast for the FFT
 - `tools.reconstruct_from_framed_signal` and `tools.fractional_octave_smoothing`
   modified the window (and the frames) of the caller
+- `activate_zi=True` of `Filter`, `FilterBank` and `LRFilterBank` starts at rest
+  (breaking). The states were initialized for a constant input of 1, so that
+  the first block contained a large transient. Filtering in blocks now gives the
+  same as filtering the whole signal
+- The conversions between second-order sections and polynomials keep leading
+  zeros of a numerator. They were lost, i.e., the filter had less delay, among
+  others in `realtime.IIRFilter.from_filter` and `realtime.ParallelFilter`
+- FIR resampling with `Filter.filter_and_resample_signal` and the crossovers
+  compensates the same delay for all lengths, `(len(b) - 1) // 2` samples at the
+  higher rate, and returns `ceil(length * ratio)` samples
+- `BiquadEqType.Inverter` did not invert the signal
+- `realtime.ParallelFilter.fit_to_ir` left out the first numerator coefficient
+  of each section since the last changes, and placed the coefficients of the
+  FIR part wrongly with `fir_offset_ms`
+- `realtime.LatticeLadderFilter.from_filter` ignored `a[0]`, which made it
+  unstable for `Filter.biquad`, and the gain of FIR filters. Numerator and
+  denominator can have different lengths
+- `filterbanks.linkwitz_riley_crossovers` of second order with `zero_phase=True`
+  did not add up to a flat response (-6 dB at the crossover)
+- `GammaToneFilterBank.reconstruct` returned only `NaN`
+- Crossovers with `activate_zi=True` and `downsample=True` failed the first time
+  and then ignored the states
 
 Misc
 ~~~~

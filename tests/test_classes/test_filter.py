@@ -619,3 +619,76 @@ class TestFilterResamplingAndState:
         np.testing.assert_allclose(
             filt.get_group_delay(f).squeeze(), expected / self.fs_hz, rtol=1e-6
         )
+
+
+class TestDelaysStatesAndResampling:
+    fs = 48000
+    x = np.random.default_rng(0).normal(0, 0.1, (200, 2))
+
+    @pytest.mark.parametrize("zeros", [0, 1, 2, 3])
+    def test_leading_zeros_survive_conversions(self, zeros):
+        """Leading zeros of the numerator are a delay."""
+        b = np.r_[np.zeros(zeros), 0.34, -0.12]
+        a = [1, -1.2, 0.61]
+        expected = sig.lfilter(b, a, self.x, axis=0)
+        filt = dsp.Filter.from_ba(b, a, self.fs)
+        sos = filt.get_coefficients(dsp.FilterCoefficientsType.Sos)
+        np.testing.assert_allclose(sig.sosfilt(sos, self.x, axis=0), expected)
+        back = dsp.Filter.from_sos(sos, self.fs)
+        b, a = back.get_coefficients(dsp.FilterCoefficientsType.Ba)
+        np.testing.assert_allclose(sig.lfilter(b, a, self.x, axis=0), expected)
+
+    def test_state_starts_at_rest(self):
+        """Blocks give the same as the whole signal, also the first one."""
+        signal = dsp.Signal(None, self.x, self.fs)
+        lowpass = dsp.FilterPassType.Lowpass
+        for filt in (
+            dsp.Filter.iir_filter(3, 1000, lowpass, self.fs),
+            dsp.Filter.from_ba(*sig.butter(3, 1000, fs=self.fs), self.fs),
+            dsp.Filter.fir_filter(20, 1000, lowpass, self.fs),
+            dsp.Filter.from_ba([0.5], [1.0], self.fs),
+        ):
+            expected = filt.filter_signal(signal).time_data
+            blocks = [
+                filt.filter_signal(
+                    dsp.Signal(None, block, self.fs), activate_zi=True
+                ).time_data
+                for block in np.split(self.x, [50, 60, 130])
+            ]
+            np.testing.assert_allclose(np.concatenate(blocks), expected, atol=1e-13)
+
+    @pytest.mark.parametrize("taps", [5, 24, 31, 32])
+    @pytest.mark.parametrize("factor", [2, 3, 4])
+    @pytest.mark.parametrize("length", [240, 241, 243])
+    def test_fir_resampling_compensates_the_same_delay(self, taps, factor, length):
+        """For any combination of lengths: (len(b) - 1) // 2 samples at the
+        higher rate."""
+        b = np.random.default_rng(1).normal(0, 0.1, taps)
+        x = np.random.default_rng(2).normal(0, 0.1, (length, 2))
+        delay = (taps - 1) // 2
+        filt = dsp.Filter.from_ba(b, [1.0], self.fs)
+
+        full = sig.oaconvolve(x, b[:, None], axes=0)
+        full = np.pad(full, ((0, delay), (0, 0)))
+        y = filt.filter_and_resample_signal(
+            dsp.Signal(None, x, self.fs), self.fs // factor
+        )
+        np.testing.assert_allclose(
+            y.time_data, full[delay : delay + length][::factor], atol=1e-14
+        )
+
+        stuffed = np.zeros((length * factor, 2))
+        stuffed[::factor] = factor * x
+        full = sig.oaconvolve(stuffed, b[:, None], axes=0)
+        full = np.pad(full, ((0, delay), (0, 0)))
+        y = filt.filter_and_resample_signal(
+            dsp.Signal(None, x, self.fs // factor), self.fs
+        )
+        np.testing.assert_allclose(
+            y.time_data, full[delay : delay + length * factor], atol=1e-14
+        )
+
+    def test_inverter(self):
+        filt = dsp.Filter.biquad(dsp.BiquadEqType.Inverter, 1000, 0.0, 1, self.fs)
+        y = filt.filter_signal(dsp.Signal(None, self.x, self.fs))
+        np.testing.assert_allclose(y.time_data, -self.x)

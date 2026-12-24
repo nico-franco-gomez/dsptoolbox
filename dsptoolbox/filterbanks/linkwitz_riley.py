@@ -9,7 +9,7 @@ from warnings import warn
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.signal import bilinear, butter, sosfilt, sosfilt_zi, sosfiltfilt, tf2sos
+from scipy.signal import bilinear, butter, sosfilt, sosfiltfilt, tf2sos
 
 from ..classes import ImpulseResponse, MultiBandSignal, Signal
 from ..generators import dirac
@@ -129,11 +129,26 @@ class LRFilterBank:
 
     def _create_filters_sos(self) -> None:
         """Creates and saves filter's sos representations in a list with
-        ascending order.
+        ascending order. For zero-phase filtering, Butterworth filters of half
+        the (even) order are applied twice: their squared magnitudes are the
+        bands of a Linkwitz-Riley crossover.
 
         """
         self.sos = []
+        self._sos_zero_phase = []
         for i in range(self.number_of_cross):
+            self._sos_zero_phase.append(
+                [
+                    butter(
+                        self.order[i] / (2 if self.order[i] % 2 == 0 else 1),
+                        self.freqs[i],
+                        btype=btype,
+                        fs=self.sampling_rate_hz,
+                        output="sos",
+                    )
+                    for btype in ("lowpass", "highpass")
+                ]
+            )
             if self.order[i] == 2:
                 lp, hp = _get_2nd_order_linkwitz_riley(
                     self.freqs[i], self.sampling_rate_hz
@@ -170,6 +185,7 @@ class LRFilterBank:
 
     def initialize_zi(self, number_of_channels: int = 1) -> None:
         """Initiates the zi of the filters for the given number of channels.
+        The filters start at rest.
 
         Parameters
         ----------
@@ -182,19 +198,15 @@ class LRFilterBank:
         # all_cross_zi = [[cross0_zi], [cross1_zi], [cross2_zi], ...]
         # cross0_zi = [[low_zi, high_zi], [allpass1_zi], [allpass2_zi], ...]
         # allpass1_zi = [low_zi, high_zi]
-        self.channels_zi = []
+        self.channels_zi: list = []
         for _ in range(number_of_channels):
-            cross_zi = []
-            allpass_zi = []
+            cross_zi: list = []
+            allpass_zi: list = []
             for i in range(self.number_of_cross):
-                band_zi_l = sosfilt_zi(self.sos[i][0])  # Low band
-                band_zi_h = sosfilt_zi(self.sos[i][1])  # High band
-                cross_zi.append([band_zi_l, band_zi_h])
+                cross_zi.append([np.zeros((len(sos), 2)) for sos in self.sos[i]])
                 al = []
                 for i2 in range(self.number_of_cross):
-                    allp_zi_l = sosfilt_zi(self.sos[i2][0])  # Low band
-                    allp_zi_h = sosfilt_zi(self.sos[i2][1])  # High band
-                    al.append([allp_zi_l, allp_zi_h])
+                    al.append([np.zeros((len(sos), 2)) for sos in self.sos[i2]])
                 allpass_zi.append(al)
             self.channels_zi.append([cross_zi, allpass_zi])
 
@@ -266,7 +278,7 @@ class LRFilterBank:
             "Sampling rates do not match"
         )
         assert not (activate_zi and zero_phase), (
-            "Zero phase filtering and activating zi is a valid setting"
+            "Zero phase filtering and activating zi is not a valid setting"
         )
         new_time_data = np.zeros(
             (s.time_data.shape[0], s.number_of_channels, self.number_of_bands)
@@ -298,14 +310,9 @@ class LRFilterBank:
         # Zero phase
         elif zero_phase:
             for cn in range(self.number_of_cross):
-                # Select SOS
-                factor = 1 if self.order[cn] % 2 == 1 or self.order[cn] == 2 else 2
-                valid_dim = self.sos[cn][0].shape[0] // factor
-                # Filter
-                new_time_data[:, :, cn] = sosfiltfilt(
-                    self.sos[cn][0][:valid_dim, ...], in_sig, axis=0
-                )
-                in_sig = sosfiltfilt(self.sos[cn][1][:valid_dim, ...], in_sig, axis=0)
+                low, high = self._sos_zero_phase[cn]
+                new_time_data[:, :, cn] = sosfiltfilt(low, in_sig, axis=0)
+                in_sig = sosfiltfilt(high, in_sig, axis=0)
             # Last high frequency component
             new_time_data[:, :, cn + 1] = in_sig
 

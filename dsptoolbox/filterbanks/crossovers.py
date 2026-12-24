@@ -123,7 +123,9 @@ class BaseCrossover(FilterBank):
         first filter already changes the sampling rate that the second one
         expects. With `zero_phase`, each band is filtered forward and backward
         at the original sampling rate and decimated afterwards, so the
-        efficient polyphase path is not available.
+        efficient polyphase path is not available. The same applies to
+        `activate_zi`, where the length of the signal must be even and the delay
+        of FIR filters is not compensated.
 
         """
         if not downsample:
@@ -138,10 +140,18 @@ class BaseCrossover(FilterBank):
             "Sampling rates do not match"
         )
         if activate_zi:
-            if len(self.filters[0].zi) != signal.number_of_channels:
+            assert len(signal) % 2 == 0, (
+                "Blocks must have an even length to be downsampled"
+            )
+            if len(getattr(self.filters[0], "zi", [])) != signal.number_of_channels:
                 self.initialize_zi(signal.number_of_channels)
         return _crossover_downsample(
-            signal, self.filters, mode=mode, zero_phase=zero_phase, down_factor=2
+            signal,
+            self.filters,
+            mode=mode,
+            zero_phase=zero_phase,
+            activate_zi=activate_zi,
+            down_factor=2,
         )
 
     # ======== Reconstructing =================================================
@@ -463,6 +473,7 @@ def _crossover_downsample(
     filters: list[Filter],
     mode: FilterBankMode,
     zero_phase: bool = False,
+    activate_zi: bool = False,
     down_factor: int = 2,
 ) -> Signal | MultiBandSignal:
     """Apply crossover and downsample on signal.
@@ -479,6 +490,9 @@ def _crossover_downsample(
     zero_phase : bool, optional
         When `True`, each band is filtered forward and backward at the
         original sampling rate before being decimated. Default: `False`.
+    activate_zi : bool, optional
+        When `True`, the states of the filters are used and updated. The bands
+        are then also decimated after filtering. Default: `False`.
     down_factor : int, optional
         Down factor for decimation. Default: 2.
 
@@ -499,12 +513,14 @@ def _crossover_downsample(
     new_sampling_rate_hz = signal.sampling_rate_hz // down_factor
 
     def filter_and_downsample(filt: Filter) -> Signal:
-        if not zero_phase:
+        if not (zero_phase or activate_zi):
             return filt.filter_and_resample_signal(signal, new_sampling_rate_hz)
 
-        # Forward-backward filtering needs the whole band at the original
-        # sampling rate, so the decimation can only happen afterwards
-        band = filt.filter_signal(signal, zero_phase=True)
+        # Forward-backward filtering and the states need the whole band at the
+        # original sampling rate, so the decimation can only happen afterwards
+        band = filt.filter_signal(
+            signal, activate_zi=activate_zi, zero_phase=zero_phase
+        )
         band = band.copy_with_new_time_data(band.time_data[::down_factor, :])
         band.sampling_rate_hz = new_sampling_rate_hz
         return band

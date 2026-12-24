@@ -864,3 +864,80 @@ class TestCrossoversAndEqualizers:
         expected = np.zeros(order + 1)
         expected[order // 2] = 1.0
         np.testing.assert_allclose(fir.ba[0] + complement.ba[0], expected, atol=1e-15)
+
+    @pytest.mark.parametrize("order", [1, 2, 3, 4, 8])
+    def test_linkwitz_riley_zero_phase_response(self, order):
+        """The magnitudes of the crossover, without phase: they add up to 1."""
+        n, frequency_hz = 2**13, 1500.0
+        x = np.zeros(n)
+        x[n // 2] = 1.0
+        fb = dsp.filterbanks.linkwitz_riley_crossovers(
+            [frequency_hz], order, self.fs_hz
+        )
+        bands = fb.filter_signal(
+            dsp.Signal(None, x, self.fs_hz),
+            dsp.FilterBankMode.Parallel,
+            zero_phase=True,
+        )
+        low, high = np.fft.rfft(
+            [np.roll(b.time_data[:, 0], n // 2) for b in bands.bands], axis=1
+        )
+        np.testing.assert_allclose(low + high, 1.0, atol=1e-6)
+        # Bilinear transform with the crossover at its exact frequency
+        f = np.fft.rfftfreq(n, 1 / self.fs_hz)[1:-1]
+        ratio = np.tan(np.pi * f / self.fs_hz) / np.tan(
+            np.pi * frequency_hz / self.fs_hz
+        )
+        exponent = order if order % 2 == 0 else 2 * order
+        np.testing.assert_allclose(low[1:-1], 1 / (1 + ratio**exponent), atol=1e-6)
+
+    def test_linkwitz_riley_state_starts_at_rest(self):
+        x = np.random.default_rng(0).normal(0, 0.1, (500, 2))
+        fb = dsp.filterbanks.linkwitz_riley_crossovers([500, 4000], 4, self.fs_hz)
+        s = dsp.Signal(None, x, self.fs_hz)
+        expected = fb.filter_signal(s, dsp.FilterBankMode.Parallel)
+        result = fb.filter_signal(s, dsp.FilterBankMode.Parallel, activate_zi=True)
+        for a, b in zip(result.bands, expected.bands, strict=True):
+            np.testing.assert_allclose(a.time_data, b.time_data, atol=1e-13)
+
+    @pytest.mark.parametrize("fir", [True, False])
+    def test_qmf_blocks_with_downsampling(self, fir):
+        lowpass = dsp.FilterPassType.Lowpass
+        args = (self.fs_hz // 4, lowpass, self.fs_hz)
+        fb = dsp.filterbanks.qmf_crossover(
+            dsp.Filter.fir_filter(31, *args) if fir else dsp.Filter.iir_filter(4, *args)
+        )
+        x = np.random.default_rng(0).normal(0, 0.1, (400, 2))
+        blocks = [
+            fb.filter_signal(
+                dsp.Signal(None, block, self.fs_hz),
+                dsp.FilterBankMode.Parallel,
+                activate_zi=True,
+                downsample=True,
+            )
+            for block in np.split(x, [100, 250])
+        ]
+        for n, filt in enumerate(fb.filters):
+            b, a = filt.get_coefficients(dsp.FilterCoefficientsType.Ba)
+            np.testing.assert_allclose(
+                np.concatenate([block.bands[n].time_data for block in blocks]),
+                sig.lfilter(b, a, x, axis=0)[::2],
+                atol=1e-11,
+            )
+
+    @pytest.mark.parametrize("fs_hz", [44100, 48000])
+    def test_gammatone_reconstruction(self, fs_hz):
+        """The sum of the bands is the input after 4 ms, with a flat response
+        where 4 ms are enough for the envelopes to rise (Hohmann 2002)."""
+        fb = dsp.filterbanks.auditory_filters_gammatone((100, 10000), 1, fs_hz)
+        n = 2**14
+        x = np.zeros((n, 2))
+        x[100] = [1.0, 0.5]
+        y = fb.reconstruct(
+            fb.filter_signal(dsp.Signal(None, x, fs_hz), dsp.FilterBankMode.Parallel)
+        ).time_data
+        assert np.argmax(np.abs(y[:, 0])) == 100 + round(0.004 * fs_hz)
+        np.testing.assert_allclose(y[:, 1], 0.5 * y[:, 0], atol=1e-12)
+        f = np.fft.rfftfreq(n, 1 / fs_hz)
+        level = 20 * np.log10(np.abs(np.fft.rfft(y[:, 0])))
+        assert np.max(np.abs(level[(f > 1000) & (f < 8000)])) < 1.0

@@ -208,23 +208,11 @@ class ParallelFilter(RealtimeFilter[float]):
         L = len(freqs)
         M = np.zeros((L, n_parameters), dtype=np.complex128)
 
-        for ind in range(0, n_sos * 3, 3):
-            M[:, ind] = sig.sosfreqz(self.__sos[ind // 3, :][None, :], freqs, fs=fs_hz)[
-                1
-            ]
-
-            # Delayed by one sample
-            sos_delayed = self.__sos[ind // 3, :].copy()
-            sos_delayed[0] = 0.0
-            sos_delayed[1] = 1.0
-            M[:, ind + 1] = sig.sosfreqz(sos_delayed[None, :], freqs, fs=fs_hz)[1]
-
-            # Delayed by two samples
-            sos_delayed = self.__sos[ind // 3, :].copy()
-            sos_delayed[0] = 0.0
-            sos_delayed[1] = 0.0
-            sos_delayed[2] = 1.0
-            M[:, ind + 2] = sig.sosfreqz(sos_delayed[None, :], freqs, fs=fs_hz)[1]
+        # Every section without delay, and delayed by one and by two samples
+        for ind in range(n_sos * 3):
+            section = self.__sos[ind // 3].copy()
+            section[ind % 3] = 1.0
+            M[:, ind] = sig.sosfreqz(section[None, :], freqs, fs=fs_hz)[1]
 
         # Apply IIR delay to SOS sections
         if self.delay_iir_samples > 0:
@@ -260,11 +248,8 @@ class ParallelFilter(RealtimeFilter[float]):
 
         # Put delays in between the fir coefficients
         if self.fir_offset_samples > 1 and self.n_fir > 1:
-            ff = np.zeros(
-                (self.fir_offset_samples) * (len(self.__fir_coefficients) - 1) + 1
-            )
-            ff[:: self.fir_offset_samples + 1] = self.__fir_coefficients[:-1]
-            ff[-1] = self.__fir_coefficients[-1]
+            ff = np.zeros(self.fir_offset_samples * (self.n_fir - 1) + 1)
+            ff[:: self.fir_offset_samples] = self.__fir_coefficients
             self.__fir_coefficients = ff
 
         self.__compute_filter_bank()

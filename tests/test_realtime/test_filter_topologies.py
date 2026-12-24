@@ -1077,3 +1077,72 @@ class TestTopologiesAgainstTheory:
         for section in sections:
             section.process_block(y, 0)
         np.testing.assert_allclose(y, sig.sosfilt(sos, x), atol=1e-12)
+
+
+class TestFitAndConversion:
+    fs = 48000
+
+    def _impulse_response(self, sos, length=2000):
+        return sig.sosfilt(sos, np.eye(length, 1)[:, 0])
+
+    @pytest.mark.parametrize("n_fir, offset_samples", [(0, 0), (3, 0), (3, 5)])
+    def test_parallel_filter_fit_reproduces_its_own_structure(
+        self, n_fir, offset_samples
+    ):
+        poles = np.array([0.6 + 0.5j, 0.3 + 0.8j, 0.5])
+        sections = np.array(
+            [
+                [0.2, 0.1, 0.0, 1, -1.2, 0.61],
+                [0.0, 0.3, 0.0, 1, -0.6, 0.73],
+                [0.1, 0.0, 0.0, 1, -0.5, 0.0],
+            ]
+        )
+        expected = sum(self._impulse_response(s[None]) for s in sections)
+        offset = max(offset_samples, 1)
+        expected[offset : offset * n_fir : offset] += 0.4
+        filt = dsp.realtime.ParallelFilter(poles, n_fir, self.fs)
+        filt.set_parameters(0, 1e3 * offset_samples / self.fs)
+        filt.fit_to_ir(dsp.ImpulseResponse(None, expected, self.fs))
+        np.testing.assert_allclose(
+            filt.get_ir(len(expected)).time_data[:, 0], expected, atol=1e-10
+        )
+        block = np.eye(len(expected), 1)[:, 0].copy()
+        filt.process_block(block, 0)
+        np.testing.assert_allclose(block, expected, atol=1e-10)
+
+    def test_realtime_filter_keeps_the_delay_of_a_section(self):
+        filt = dsp.Filter.from_sos(np.array([[0, 0.34, -0.12, 1, -1.2, 0.61]]), self.fs)
+        block = np.eye(100, 1)[:, 0].copy()
+        dsp.realtime.IIRFilter.from_filter(filt).process_block(block, 0)
+        np.testing.assert_allclose(block, self._impulse_response(filt.sos, 100))
+
+    @pytest.mark.parametrize(
+        "filt",
+        [
+            # a[0] is not 1
+            dsp.Filter.biquad(dsp.BiquadEqType.Peaking, 1000, 6, 1, 48000),
+            dsp.Filter.from_sos(
+                np.array([[2, 0.5, 0.1, 1, -1.0, 0.3], [0, 1, 0, 1, -0.5, 0.2]]), 48000
+            ),
+            # Different lengths of numerator and denominator
+            dsp.Filter.from_ba([1.0, 0.5], [2.0, -1.2, 0.5, 0.1], 48000),
+            dsp.Filter.from_ba([1.0, 0.5, 0.2, 0.1], [1.0, -0.5], 48000),
+            # FIR with a gain
+            dsp.Filter.from_ba([2.0, 0.5, 0.3], [1.0], 48000),
+        ],
+    )
+    def test_lattice_ladder_equals_the_original_filter(self, filt):
+        x = np.random.default_rng(0).normal(0, 0.1, (300, 2))
+        signal = dsp.Signal(None, x, self.fs)
+        expected = filt.filter_signal(signal).time_data
+        lattice = dsp.realtime.LatticeLadderFilter.from_filter(filt)
+        lattice.set_n_channels(2)
+        np.testing.assert_allclose(
+            lattice.filter_signal(signal).time_data, expected, atol=1e-12
+        )
+        lattice.reset_state()
+        samples = [lattice.process_sample(v, 1) for v in x[:, 1]]
+        np.testing.assert_allclose(samples, expected[:, 1], atol=1e-12)
+        block = x[:, 0].copy()
+        lattice.process_block(block, 0)
+        np.testing.assert_allclose(block, expected[:, 0], atol=1e-12)

@@ -44,7 +44,7 @@ class GammaToneFilterBank(FilterBank):
         self._coefficients = coefficients
         self._normalizations = normalizations
 
-        self._delay = 0.004  # Delay in ms
+        self._delay = 0.004  # Delay in s
         self._compute_delays_and_phase_factors()
         self._compute_gains()
 
@@ -63,9 +63,7 @@ class GammaToneFilterBank(FilterBank):
 
         # apply filterbank to impulse to estimate the required values
         d = dirac(
-            length_samples=sampling_rate_hz // 2,
-            delay_samples=delay_samples + 3,
-            sampling_rate_hz=sampling_rate_hz,
+            length_samples=sampling_rate_hz // 2, sampling_rate_hz=sampling_rate_hz
         )
         bands = self.filter_signal(d, mode=FilterBankMode.Parallel)
         all_bands = bands.get_all_bands(channel=0)

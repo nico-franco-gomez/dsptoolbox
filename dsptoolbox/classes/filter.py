@@ -30,12 +30,13 @@ from ..standard.enums import (
 )
 from ._filter_plots import FilterPlots
 from .filter_helpers import (
+    _ba_to_sos,
     _biquad_coefficients,
-    _filter_and_downsample,
-    _filter_and_upsample,
+    _filter_and_resample,
     _filter_on_signal,
     _filter_on_signal_ba,
     _impulse,
+    _sos_to_ba,
 )
 from .high_order_eq import _high_order_eq_sos
 from .impulse_response import ImpulseResponse
@@ -435,8 +436,9 @@ class Filter(FilterPlots):
 
     # ================
     def initialize_zi(self, number_of_channels: int = 1) -> Filter:
-        """Initializes zi for steady-state filtering. The number of parallel
-        zi's can be defined externally.
+        """Initializes the states (zi) of the filter at rest, i.e., with zeros.
+        Filtering consecutive blocks with `activate_zi=True` then gives the
+        same as filtering the whole signal at once.
 
         Parameters
         ----------
@@ -448,13 +450,15 @@ class Filter(FilterPlots):
         assert number_of_channels > 0, (
             """Zi's have to be initialized for at least one channel"""
         )
-        self.zi = []
-        if hasattr(self, "sos"):
-            for _ in range(number_of_channels):
-                self.zi.append(sig.sosfilt_zi(self.sos))
-        else:
-            for _ in range(number_of_channels):
-                self.zi.append(sig.lfilter_zi(self.ba[0], self.ba[1]))
+        state = (
+            np.zeros((self.sos.shape[0], 2), dtype=self.sos.dtype)
+            if hasattr(self, "sos")
+            else np.zeros(
+                max(len(self.ba[0]), len(self.ba[1])) - 1,
+                dtype=np.result_type(*self.ba),
+            )
+        )
+        self.zi = [state.copy() for _ in range(number_of_channels)]
 
         return self
 
@@ -895,7 +899,10 @@ class Filter(FilterPlots):
             will be filtered and the others will be bypassed (and returned).
             Default: `None`.
         activate_zi : bool, optional
-            Gives the zi to update the filter values. Default: `False`.
+            When `True`, the filter starts with the state left by the last call
+            and updates it, so that a signal can be filtered in blocks. The
+            filter starts at rest; `initialize_zi()` resets the state.
+            Default: `False`.
         zero_phase : bool, optional
             Uses zero-phase filtering on signal. Be aware that the filter
             is applied twice in this case. Default: `False`.
@@ -989,7 +996,8 @@ class Filter(FilterPlots):
         use the function in the standard module.
 
         If this filter is iir, standard resampling is applied. If it is
-        fir, an efficient polyphase representation will be used.
+        fir, an efficient polyphase representation will be used and the delay
+        of half the filter order (rounded down) is compensated.
 
         NOTE: Beware that no additional lowpass filter is used in the
         resampling step which can lead to aliases or other effects if this
@@ -1016,37 +1024,24 @@ class Filter(FilterPlots):
             + f"AND upsampling (Up/Down: {fraction[0]}/{fraction[1]})"
         )
 
-        # Check if standard or polyphase representation is to be used
-        if self.is_fir:
-            polyphase = True
-        else:
-            if not hasattr(self, "ba"):
-                self.ba: list = list(sig.sos2tf(self.sos))
-            polyphase = False
-
         # Check if down- or upsampling is required
         if fraction[0] == 1:
             assert signal.sampling_rate_hz == self.sampling_rate_hz, (
                 "Sampling rates do not match"
-            )
-            new_time_data = _filter_and_downsample(
-                time_data=signal.time_data,
-                down_factor=fraction[1],
-                ba_coefficients=self.ba,
-                polyphase=polyphase,
             )
         elif fraction[1] == 1:
             assert signal.sampling_rate_hz * fraction[0] == self.sampling_rate_hz, (
                 "Sampling rates do not match. For the upsampler, the "
                 + """sampling rate of the filter should match the output's"""
             )
-            new_time_data = _filter_and_upsample(
-                time_data=signal.time_data,
-                up_factor=fraction[0],
-                ba_coefficients=self.ba,
-                polyphase=polyphase,
-            )
 
+        new_time_data = _filter_and_resample(
+            time_data=signal.time_data,
+            up_factor=fraction[0],
+            down_factor=fraction[1],
+            ba_coefficients=self.get_coefficients(FilterCoefficientsType.Ba),
+            is_fir=self.is_fir,
+        )
         new_sig = signal.copy_with_new_time_data(new_time_data)
         new_sig.sampling_rate_hz = new_sampling_rate_hz
         return new_sig
@@ -1198,6 +1193,11 @@ class Filter(FilterPlots):
             - zpk: tuple(z, p, k) with z, p, k of type
               NDArray[np.complex128] and float
 
+        Notes
+        -----
+        - A pure delay (leading zeros of a numerator) is kept in ba and sos, but
+          zpk cannot represent it: missing zeros are assumed at the origin.
+
         """
         if coefficients_mode == FilterCoefficientsType.Sos:
             if self.has_sos:
@@ -1207,10 +1207,10 @@ class Filter(FilterPlots):
                     "Order is above 500. Computing SOS might take a " + "long time",
                     stacklevel=2,
                 )
-            return sig.tf2sos(self.ba[0], self.ba[1])
+            return _ba_to_sos(self.ba[0], self.ba[1])
         elif coefficients_mode == FilterCoefficientsType.Ba:
             if self.has_sos:
-                return sig.sos2tf(self.sos)
+                return _sos_to_ba(self.sos)
             return deepcopy(self.ba)
         elif coefficients_mode == FilterCoefficientsType.Zpk:
             if self.has_zpk:
