@@ -20,15 +20,12 @@ def _latency(
 
     """
     if in2 is None:
-        in2_ = in1[:, 0][..., None]
-        in1_ = np.atleast_2d(in1[:, 1:])
-        xcorr = correlate(in2_, in1_, mode="full")
-        peak_inds = np.argmax(np.abs(xcorr), axis=0)
-    else:
-        peak_inds = np.zeros(in1.shape[1], dtype=int)
-        for i in range(in1.shape[1]):
-            xcorr = correlate(in2[:, i].flatten(), in1[:, i].flatten())
-            peak_inds[i] = int(np.argmax(np.abs(xcorr)))
+        in2 = np.broadcast_to(in1[:, :1], (in1.shape[0], in1.shape[1] - 1))
+        in1 = in1[:, 1:]
+    peak_inds = np.zeros(in1.shape[1], dtype=int)
+    for i in range(in1.shape[1]):
+        xcorr = correlate(in2[:, i], in1[:, i])
+        peak_inds[i] = int(np.argmax(np.abs(xcorr)))
     return in1.shape[0] - peak_inds - 1
 
 

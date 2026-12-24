@@ -144,13 +144,11 @@ def _fractional_latency(
 
     """
     if td2 is None:
-        td2_ = td1[:, 0][..., None]
-        td1_ = np.atleast_2d(td1[:, 1:])
-        xcor = correlate(td2_, td1_)
-    else:
-        xcor = np.zeros((td1.shape[0] + td2.shape[0] - 1, td2.shape[1]))
-        for i in range(td2.shape[1]):
-            xcor[:, i] = correlate(td2[:, i], td1[:, i])
+        td2 = np.broadcast_to(td1[:, :1], (td1.shape[0], td1.shape[1] - 1))
+        td1 = td1[:, 1:]
+    xcor = np.zeros((td1.shape[0] + td2.shape[0] - 1, td2.shape[1]))
+    for i in range(td2.shape[1]):
+        xcor[:, i] = correlate(td2[:, i], td1[:, i])
     inds = _get_fractional_impulse_peak_index(xcor, polynomial_points)
     return td1.shape[0] - inds - 1
 

@@ -73,6 +73,15 @@ class TestStandardModule:
         assert np.allclose(corr, 1.0, atol=1e-2)
         assert np.abs(latencies[0] + delay * noi.sampling_rate_hz) < 0.5
 
+    @pytest.mark.parametrize("points", [0, 1])
+    def test_latency_of_several_channels_against_the_first(self, points):
+        x = np.random.default_rng(0).standard_normal(5000)
+        delays = [64, -20, 7]
+        td = np.stack([x] + [np.roll(x, d) for d in delays], axis=1)
+        lags, corr = dsp.latency(dsp.Signal(None, td, 48000), polynomial_points=points)
+        assert np.allclose(lags, delays, atol=1e-2)
+        assert np.all(corr > 0.98)
+
     def test_fractional_delay(self):
         delay_s = 150 / self.fs
 

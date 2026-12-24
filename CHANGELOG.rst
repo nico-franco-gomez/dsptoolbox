@@ -86,6 +86,8 @@ Added
 
 Bugfix
 ~~~~~~
+- `latency` of several channels against the first one (without a second signal)
+  returned the delays in reverse order
 - `realtime.FIRUniformPartitioned` with more than one channel: all channels
   shared one position in the buffer, so that every output was wrong
 - `room_acoustics.generate_synthetic_rir`:
