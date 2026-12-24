@@ -1285,3 +1285,87 @@ class TestPearsonHelpers:
             np.testing.assert_allclose(r, pearsonr(x, y)[0])
         with pytest.raises(ValueError):
             _fit_line(x[:1], x[:1])
+
+
+class TestExactExponentialDecay:
+    """h**2 = 10**(-6 t/T): every parameter has a closed form. The two channels
+    have different reverberation times."""
+
+    fs_hz = 48000
+    t60_s = np.array([0.5, 1.0])
+    t = np.arange(2 * 48000)[:, None] / 48000
+    ir = dsp.ImpulseResponse(
+        None, np.vstack([np.zeros((100, 2)), 10 ** (-3 * t / t60_s)]), 48000
+    )
+
+    @pytest.mark.parametrize(
+        "mode, factor",
+        [
+            (dsp.room_acoustics.ReverbTime.T20, 1.0),
+            (dsp.room_acoustics.ReverbTime.T30, 1.0),
+            (dsp.room_acoustics.ReverbTime.T60, 1.0),
+            (dsp.room_acoustics.ReverbTime.Adaptive, 1.0),
+            # Time for the first 10 dB
+            (dsp.room_acoustics.ReverbTime.EDT, 1 / 6),
+        ],
+    )
+    def test_reverb_time_of_each_channel(self, mode, factor):
+        t60_s, correlation = dsp.room_acoustics.reverb_time(
+            self.ir, mode, automatic_trimming=False
+        )
+        np.testing.assert_allclose(t60_s, self.t60_s * factor, rtol=2e-3)
+        np.testing.assert_allclose(correlation, -1.0, atol=1e-6)
+
+    def test_energy_descriptors(self):
+        """With the energy decaying as exp(-t/tau), tau = T / (6 ln 10):
+        D50 = 1 - exp(-50 ms/tau), C80 = 10 lg(exp(80 ms/tau) - 1), Ts = tau."""
+        tau = self.t60_s / (6 * np.log(10))
+        kinds = dsp.room_acoustics.RoomAcousticsDescriptor
+        for kind, expected in (
+            (kinds.D50, 1 - np.exp(-0.05 / tau)),
+            (kinds.C80, 10 * np.log10(np.exp(0.08 / tau) - 1)),
+            (kinds.CenterTime, tau),
+        ):
+            value = dsp.room_acoustics.descriptors(
+                self.ir, kind, automatic_trimming_rir=False
+            )
+            # One sample is 0.06 % of tau
+            np.testing.assert_allclose(value, expected, rtol=2e-3, atol=2e-3)
+
+
+class TestRoomModeShapes:
+    dimensions_m = np.array([5.0, 4.0, 3.0])
+    room = dsp.room_acoustics.ShoeboxRoom(dimensions_m, t60_s=1.0)
+
+    def test_mode_frequencies(self):
+        """c/2 * sqrt((nx/lx)**2 + ...), in ascending order."""
+        modes = self.room.get_room_modes(max_order=2, c=340.0)
+        assert len(modes) == 3**3 - 1
+        assert np.all(np.diff(modes[:, 0]) >= 0)
+        table = {tuple(m[1:].astype(int)): m[0] for m in modes}
+        assert table[(1, 0, 0)] == pytest.approx(34.0)
+        assert table[(0, 2, 0)] == pytest.approx(85.0)
+        assert table[(1, 1, 0)] == pytest.approx(np.hypot(34.0, 42.5))
+        assert table[(0, 0, 1)] == pytest.approx(170.0 / 3)
+
+    def test_transfer_function_has_a_mode_only_away_from_its_node(self):
+        """The first axial mode has a pressure node in the middle of the room."""
+        c = 340.0
+        f = np.arange(20.0, 40.0, 0.1)
+        corner = np.zeros(3)
+
+        def response(x):
+            p, _, _ = self.room.get_analytical_transfer_function(
+                corner, np.array([x, 0.0, 0.0]), f, 4, generate_plot=False, c=c
+            )
+            return np.abs(p)
+
+        opposite, middle = response(5.0), response(2.5)
+        # The tails of the other modes shift the peak a little
+        assert f[np.argmax(opposite)] == pytest.approx(34.0, abs=0.3)
+        # Only the smooth tails of the higher modes are left at the node
+        slope = np.diff(middle[(f > 30.0) & (f < 38.0)])
+        assert np.all(slope > 0) or np.all(slope < 0)
+        # Damping of all modes: 3 dB width of 2.2 / T60
+        above = f[opposite > np.max(opposite) / np.sqrt(2)]
+        assert above[-1] - above[0] == pytest.approx(2.2, abs=0.25)

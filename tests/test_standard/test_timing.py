@@ -256,3 +256,89 @@ class TestStandardModule:
         s = dsp.Signal(None, np.zeros((100, 2)), fs)
         with pytest.raises(AssertionError, match="type Signal"):
             dsp.latency(s, "not a signal")
+
+
+class TestLatencyMultiBand:
+    fs_hz = 8000
+    x = np.random.default_rng(3).standard_normal((4000, 2)) * 0.1
+
+    def _multiband(self, delays):
+        """One row of delays (in samples, for each channel) per band."""
+        return dsp.MultiBandSignal(
+            [
+                dsp.Signal(
+                    None,
+                    np.stack(
+                        [np.roll(self.x[:, ch], d) for ch, d in enumerate(row)],
+                        axis=1,
+                    ),
+                    self.fs_hz,
+                )
+                for row in delays
+            ]
+        )
+
+    @pytest.mark.parametrize("points", [0, 2])
+    def test_every_band_and_channel_against_a_second_signal(self, points):
+        delays = np.array([[5, -12], [40, 0], [-3, 7]])
+        lags, corr = dsp.latency(
+            self._multiband(delays), self._multiband(np.zeros((3, 2), int)), points
+        )
+        assert lags.shape == corr.shape == (3, 2)
+        np.testing.assert_allclose(lags, delays, atol=0 if points == 0 else 1e-2)
+        # Only the samples that are shifted out are missing
+        assert np.all(corr > 0.98)
+
+    def test_every_band_against_its_first_channel(self):
+        first = self.x[:, 0]
+        delays = [(6, -9), (25, 3)]
+        multiband = dsp.MultiBandSignal(
+            [
+                dsp.Signal(
+                    None,
+                    np.stack([first] + [np.roll(first, d) for d in row], axis=1),
+                    self.fs_hz,
+                )
+                for row in delays
+            ]
+        )
+        lags, corr = dsp.latency(multiband)
+        np.testing.assert_array_equal(lags, delays)
+        assert np.all(corr > 0.98)
+
+
+class TestDelays:
+    fs_hz = 8000
+
+    def test_fractional_delay_has_the_exact_phase_in_the_passband(self):
+        """exp(-j w tau) for every selected channel, unity otherwise."""
+        n = 512
+        x = np.zeros((n, 2))
+        x[100] = 0.5
+        delay_samples = 7.3
+        y = dsp.Signal(None, x, self.fs_hz).fractional_delay(
+            delay_samples / self.fs_hz, channels=1, keep_length=True
+        )
+        assert len(y) == n
+        np.testing.assert_allclose(y.time_data[:, 0], x[:, 0], atol=1e-15)
+        w = 2 * np.pi * np.fft.rfftfreq(n)
+        h = np.fft.rfft(y.time_data[:, 1]) / np.fft.rfft(x[:, 1])
+        band = w < 0.7 * np.pi
+        # The default interpolation filter suppresses the side lobes by 60 dB
+        np.testing.assert_allclose(
+            h[band], np.exp(-1j * w * delay_samples)[band], atol=2e-3
+        )
+
+    def test_integer_delay_of_one_channel_pads_the_others(self):
+        x = np.random.default_rng(4).normal(0, 0.1, (50, 3))
+        signal = dsp.Signal(None, x, self.fs_hz)
+        y = signal.delay(7, channels=1).time_data
+        assert y.shape == (57, 3)
+        np.testing.assert_array_equal(y[7:, 1], x[:, 1])
+        np.testing.assert_array_equal(y[:7, 1], 0.0)
+        np.testing.assert_array_equal(y[:50, [0, 2]], x[:, [0, 2]])
+        np.testing.assert_array_equal(y[50:, [0, 2]], 0.0)
+
+        y = signal.delay(7, channels=1, keep_length=True).time_data
+        np.testing.assert_array_equal(y[7:, 1], x[:-7, 1])
+        np.testing.assert_array_equal(y[:, [0, 2]], x[:, [0, 2]])

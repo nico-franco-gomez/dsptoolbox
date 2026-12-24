@@ -576,3 +576,28 @@ def test_raised_cosine_fade():
         fade=dsp.FadeType.RaisedCosine,
     )
     assert c.time_data[0, 0] == 0.0
+
+
+def test_synchronized_chirp_has_harmonics_as_shifted_copies():
+    """Novak et al. (2015): x(t + L ln(m)) is the m-th harmonic of x(t), i.e.
+    sin(m * phase(t)). This only holds if f1 * L is an integer."""
+    fs_hz, f1, f2 = 48000, 50.0, 5000.0
+    chirp, duration = dsp.generators.sync_log_chirp(
+        fs_hz, (f1, f2), 1.0, fade=dsp.FadeType.NoFade
+    )
+    rate = duration / np.log(f2 / f1)
+    assert rate * f1 == pytest.approx(round(rate * f1), abs=1e-9)
+
+    td = chirp.time_data[:, 0]
+    td = td / np.max(np.abs(td))
+    n = np.arange(int(0.4 * fs_hz))
+    phase = 2 * np.pi * f1 * rate * (np.exp(n / fs_hz / rate) - 1.0)
+    np.testing.assert_allclose(td[n], np.sin(phase), atol=1e-4)
+    for m in (2, 3):
+        shifted = np.interp(
+            n / fs_hz + rate * np.log(m), np.arange(len(td)) / fs_hz, td
+        )
+        # Linear interpolation: error up to (2 pi f / fs)**2 / 8
+        f_max = m * f1 * np.exp(0.4 / rate)
+        tolerance = (2 * np.pi * f_max / fs_hz) ** 2 / 8 + 1e-4
+        np.testing.assert_allclose(shifted, np.sin(m * phase), atol=tolerance)

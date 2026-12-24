@@ -181,3 +181,16 @@ class TestEffectsModule:
                 base_delays_ms=[10, 20],
                 modulators=dsp.effects.LFO(1.0),
             )
+
+
+def test_tremolo_with_an_array_as_modulator():
+    """An own modulator is applied to every channel, sample by sample, and a
+    modulator of ones changes nothing else than the constant gain."""
+    fs_hz, depth = 1000, 0.4
+    x = np.random.default_rng(0).normal(0, 0.1, (500, 2))
+    modulator = np.linspace(-1.0, 1.0, 500)
+    y = dsp.effects.Tremolo(depth, modulator).apply(dsp.Signal(None, x, fs_hz))
+    gain = y.time_data / x
+    np.testing.assert_allclose(gain[:, 0], gain[:, 1])
+    # A ramp of the modulator is a ramp of the gain with the slope of the depth
+    np.testing.assert_allclose(np.diff(gain[:, 0]), depth * np.diff(modulator))

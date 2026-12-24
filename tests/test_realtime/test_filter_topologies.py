@@ -974,3 +974,106 @@ class TestFilterTopologies:
             svf.plot_group_delay(1024),
         ):
             close(fig)
+
+
+class TestTopologiesAgainstTheory:
+    fs_hz = 48000
+
+    def test_state_variable_filter_modes_match_their_prototypes(self):
+        """Second-order prototypes with damping R, warped with
+        `s = j tan(w/2) / tan(w0/2)`: 1, s**2 and s over s**2 + R s + 1. The
+        allpass is their combination with -R."""
+        frequency_hz, resonance = 3000.0, 0.8
+        filt = dsp.realtime.StateVariableFilter(frequency_hz, resonance, self.fs_hz)
+        n = 4096
+        x = np.zeros((n, 4))
+        x[0] = 1.0
+        filt.process_block(x, 0)
+        s = 1j * np.tan(np.pi * np.arange(n // 2) / n)
+        s /= np.tan(np.pi * frequency_hz / self.fs_hz)
+        denominator = s**2 + resonance * s + 1
+        expected = (
+            np.stack([np.ones_like(s), s**2, s, s**2 - resonance * s + 1], axis=1)
+            / denominator[:, None]
+        )
+        np.testing.assert_allclose(
+            np.fft.rfft(x, axis=0)[: n // 2], expected, atol=1e-9
+        )
+
+    def test_kautz_basis_is_orthonormal(self):
+        """The impulse responses of the taps are orthonormal, for real and
+        complex poles."""
+        poles = np.array([0.5 + 0j, -0.3 + 0j, 0.6 + 0.5j, -0.2 + 0.7j])
+        taps = []
+        for n in range(6):
+            c = np.zeros(6)
+            c[n] = 1.0
+            filt = dsp.realtime.KautzFilter(poles, self.fs_hz)
+            filt.set_filter_coefficients(c[:2], c[2:])
+            taps.append(filt.get_ir(400).time_data[:, 0])
+        taps = np.array(taps)
+        np.testing.assert_allclose(taps @ taps.T, np.eye(6), atol=1e-12)
+
+    def test_kautz_fit_is_exact_for_a_response_with_the_same_poles(self):
+        """Any strictly proper rational response lies in the space of a basis
+        with its poles."""
+        poles = np.array([0.8 + 0j, 0.7 + 0.5j])
+        a = np.real(np.poly([0.8, 0.7 + 0.5j, 0.7 - 0.5j]))
+        x = np.zeros(400)
+        x[0] = 1.0
+        ir = sig.lfilter([0.3, -0.1, 0.2], a, x)
+        target = dsp.ImpulseResponse(None, ir, self.fs_hz)
+        filt = dsp.realtime.KautzFilter(poles, self.fs_hz)
+        filt.fit_coefficients_to_ir(target)
+        np.testing.assert_allclose(filt.get_ir(400).time_data[:, 0], ir, atol=1e-10)
+
+        # The poles are found from the response as well
+        filt = dsp.realtime.KautzFilter.from_ir(target, 3, 5)
+        np.testing.assert_allclose(filt.get_ir(400).time_data[:, 0], ir, atol=1e-6)
+
+    def test_parallel_delay_and_fir_against_direct_computation(self):
+        """FIR part plus sections behind a delay of 4 samples; the blocks do not
+        fit the length of the delay lines."""
+        poles = np.array([0.6 + 0.5j, -0.4 + 0.2j])
+        numerators = np.array([[0.2, 0.1, 0.05], [0.3, 0.0, -0.1]])
+        fir = np.array([0.3, -0.2, 0.1])
+        filt = dsp.realtime.ParallelFilter(poles, 3, self.fs_hz)
+        filt.set_parameters(delay_iir_samples=4)
+        filt.set_coefficients(numerators, fir)
+
+        x = np.random.default_rng(2).normal(0, 0.1, 200)
+        expected = sig.lfilter(fir, 1.0, x)
+        delayed = np.r_[np.zeros(4), x[:-4]]
+        for p, b in zip(poles, numerators, strict=True):
+            expected += sig.lfilter(b, [1.0, -2 * p.real, abs(p) ** 2], delayed)
+        np.testing.assert_allclose(
+            filt.filter_signal(dsp.Signal(None, x, self.fs_hz)).time_data[:, 0],
+            expected,
+            atol=1e-13,
+        )
+        block = x.copy()
+        for part in np.split(block, [1, 3, 64]):
+            filt.process_block(part, 0)
+        np.testing.assert_allclose(block, expected, atol=1e-13)
+
+    def test_lattice_ladder_of_direct_form_matches_lfilter(self):
+        """Without second-order sections, for an odd order and two channels."""
+        b, a = sig.cheby1(5, 1.0, 0.3)
+        filt = dsp.realtime.LatticeLadderFilter.from_filter(
+            dsp.Filter.from_ba(b, a, self.fs_hz)
+        )
+        filt.set_n_channels(2)
+        x = np.random.default_rng(0).normal(0, 0.1, (400, 2))
+        y = filt.filter_signal(dsp.Signal(None, x, self.fs_hz))
+        np.testing.assert_allclose(y.time_data, sig.lfilter(b, a, x, axis=0), atol=1e-9)
+
+    def test_state_space_sections_in_series_match_sosfilt(self):
+        sos = sig.butter(5, 0.2, output="sos")
+        sections = dsp.realtime.StateSpaceFilter.from_filter_as_sos_list(
+            dsp.Filter.from_sos(sos, self.fs_hz)
+        )
+        x = np.random.default_rng(1).normal(0, 0.1, 300)
+        y = x.copy()
+        for section in sections:
+            section.process_block(y, 0)
+        np.testing.assert_allclose(y, sig.sosfilt(sos, x), atol=1e-12)

@@ -335,3 +335,37 @@ class TestMultiBandSignal:
         assert (start, stop) == (ref_start, ref_stop)
         np.testing.assert_array_equal(trimmed.bands[0].time_data, reference.time_data)
         assert trimmed.bands[1].length_samples == trimmed.bands[0].length_samples
+
+
+class TestMultiBandProcessing:
+    fs_hz = 8000
+    rng = np.random.default_rng(5)
+    data = (rng.normal(0.02, 0.1, (400, 2)), rng.normal(-0.01, 0.02, (400, 2)))
+
+    def _multiband(self):
+        return dsp.MultiBandSignal(
+            [dsp.Signal(None, td, self.fs_hz) for td in self.data]
+        )
+
+    def test_collapse_is_the_sum_of_the_bands(self):
+        np.testing.assert_allclose(
+            self._multiband().collapse().time_data, self.data[0] + self.data[1]
+        )
+
+    def test_bands_are_processed_like_single_signals(self):
+        """Delay, detrending and gain act on each band, not only on the first."""
+        multiband = self._multiband()
+        for name, arguments in (
+            ("delay", (13,)),
+            ("detrend", (1,)),
+            ("apply_gain", (-3.0,)),
+            ("pad_trim", (300,)),
+        ):
+            result = getattr(multiband, name)(*arguments)
+            assert result.number_of_bands == 2
+            for band, td in zip(result.bands, self.data, strict=True):
+                single = dsp.Signal(None, td, self.fs_hz)
+                expected = getattr(single, name)(*arguments)
+                np.testing.assert_allclose(
+                    band.time_data, expected.time_data, atol=1e-14, err_msg=name
+                )

@@ -2,8 +2,13 @@ from random import choice
 
 import numpy as np
 import pytest
+import scipy.signal as sig
 
 import dsptoolbox as dsp
+from dsptoolbox.helpers.polyphase import (
+    _polyphase_decomposition,
+    _polyphase_reconstruction,
+)
 
 _rng = np.random.default_rng(2)
 
@@ -249,4 +254,121 @@ class TestTools:
             dsp.tools.to_db(smoothed_lin_log, True),
             dsp.tools.to_db(smoothed_log, True),
             atol=0.01,
+        )
+
+
+class TestSmoothingAndInterpolation:
+    def test_time_smoothing_step_response(self):
+        """An exponential average reaches 95 % of a step after the given time,
+        with separate times for the rising and the falling edge."""
+        fs_hz = 1000
+        rise_s, fall_s = 0.05, 0.2
+        x = np.zeros((1000, 2))
+        x[100:500, 0] = 1.0
+        x[100:500, 1] = 0.5
+        y = dsp.tools.time_smoothing(x, fs_hz, rise_s, fall_s)
+        assert np.all(y[:100] == 0.0)
+        np.testing.assert_allclose(y[:, 1], 0.5 * y[:, 0], atol=1e-14)
+
+        n_rise, n_fall = int(rise_s * fs_hz), int(fall_s * fs_hz)
+        assert y[100 + n_rise - 1, 0] == pytest.approx(0.95, abs=1e-6)
+        peak = y[499, 0]
+        assert y[500 + n_fall - 1, 0] == pytest.approx(0.05 * peak, abs=1e-6)
+
+    def test_fractional_octave_smoothing_is_a_weighted_mean(self):
+        """Per definition for logarithmic bins: the convolution with a window of
+        unit sum, so an impulse gives the window itself and the sum stays."""
+        x = np.zeros(301)
+        x[150] = 2.0
+        y = dsp.tools.fractional_octave_smoothing(x, 1 / 24, 1)
+        assert np.sum(y) == pytest.approx(2.0)
+        np.testing.assert_allclose(y, y[::-1], atol=1e-12)
+        # Nothing is spread farther than the octave
+        far = np.abs(np.arange(301) - 150) > 12
+        np.testing.assert_allclose(y[far], 0.0, atol=1e-14)
+        assert y[150] == np.max(y)
+
+    @pytest.mark.parametrize(
+        "conversion, forward, backward",
+        [
+            (None, lambda v: v, lambda v: v),
+            (
+                dsp.InterpolationConversion.DbToAmplitude,
+                lambda v: 10 ** (v / 20),
+                lambda v: 20 * np.log10(v),
+            ),
+            (
+                dsp.InterpolationConversion.DbToPower,
+                lambda v: 10 ** (v / 10),
+                lambda v: 10 * np.log10(v),
+            ),
+            (
+                dsp.InterpolationConversion.AmplitudeToPower,
+                np.square,
+                np.sqrt,
+            ),
+            (
+                dsp.InterpolationConversion.AmplitudeToDb,
+                lambda v: 20 * np.log10(v),
+                lambda v: 10 ** (v / 20),
+            ),
+            (
+                dsp.InterpolationConversion.PowerToDb,
+                lambda v: 10 * np.log10(v),
+                lambda v: 10 ** (v / 10),
+            ),
+        ],
+    )
+    def test_interpolate_fr_in_another_domain(self, conversion, forward, backward):
+        """Halfway between two bins: the mean in the domain of the conversion."""
+        y = np.array([1.0, 3.0, 2.0])
+        out = dsp.tools.interpolate_fr(
+            np.array([100.0, 200.0, 300.0]),
+            y,
+            np.array([100.0, 150.0, 250.0]),
+            conversion,
+        )
+        v = forward(y)
+        expected = backward(np.array([v[0], (v[0] + v[1]) / 2, (v[1] + v[2]) / 2]))
+        np.testing.assert_allclose(out, expected, rtol=1e-12)
+
+    def test_exact_value_at_frequency(self):
+        """Between bins the value is interpolated, also for complex data."""
+        f = np.array([900.0, 980.0, 1020.0, 1100.0])
+        y = np.array([[0.0, 1j], [1.0, 2j], [3.0, 4j], [9.0, 0j]])
+        value = dsp.tools.get_exact_value_at_frequency(f, y, 1000.0)
+        np.testing.assert_allclose(np.squeeze(value), [2.0, 3j])
+
+    @pytest.mark.parametrize("length", [1000, 1003])
+    def test_windowed_frames_overlap_add_to_the_original(self, length):
+        """Weighted overlap-add restores the signal wherever the windows do not
+        vanish."""
+        x = np.random.default_rng(0).normal(0, 1, (length, 2))
+        frames = dsp.tools.framed_signal(x, 64, 16)
+        frames = frames * sig.get_window("hann", 64)[:, None, None]
+        y = dsp.tools.reconstruct_from_framed_signal(frames, 16, "hann", length)
+        np.testing.assert_allclose(y[64:-64], x[64:-64], atol=1e-12)
+
+
+class TestPolyphase:
+    @pytest.mark.parametrize("components", [2, 3, 5])
+    def test_components_and_reconstruction(self, components):
+        """Component k holds the samples k, k+n, k+2n...; the reconstruction
+        interleaves them again. A length that is no multiple of n is padded at
+        the beginning."""
+        x = np.random.default_rng(0).normal(0, 1, (5 * components, 2))
+        poly, _ = _polyphase_decomposition(x, components)
+        for k in range(components):
+            np.testing.assert_array_equal(poly[:, k], x[k::components])
+        np.testing.assert_array_equal(_polyphase_reconstruction(poly), x)
+
+        poly, padding = _polyphase_decomposition(x[1:], components)
+        assert padding == 1
+        restored = _polyphase_reconstruction(poly)
+        np.testing.assert_array_equal(restored[0], 0.0)
+        np.testing.assert_array_equal(restored[1:], x[1:])
+
+        flipped, _ = _polyphase_decomposition(x, components, flip=True)
+        np.testing.assert_array_equal(
+            flipped[:, ::-1], _polyphase_decomposition(x, components)[0]
         )

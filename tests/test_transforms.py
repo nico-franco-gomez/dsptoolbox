@@ -788,3 +788,74 @@ def test_complex_cepstrum_noise_round_trip():
         c, d = dsp.transforms.cepstrum(s, True, remove_delay=True)
         back = dsp.transforms.from_complex_cepstrum(c, 48_000, d).time_data
         np.testing.assert_allclose(back, x, atol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "window_length, fft_length, overlap, padding, scaling",
+    [
+        (256, None, 75.0, True, dsp.SpectrumScaling.FFTBackward),
+        (256, None, 50.0, True, dsp.SpectrumScaling.FFTOrthogonal),
+        (256, 512, 50.0, True, dsp.SpectrumScaling.FFTForward),
+        (200, 512, 75.0, True, dsp.SpectrumScaling.FFTBackward),
+    ],
+)
+def test_istft_round_trip(window_length, fft_length, overlap, padding, scaling):
+    """For a length that is no multiple of the hop, and several channels."""
+    x = np.random.default_rng(0).normal(0, 0.1, (3001, 2))
+    s = dsp.Signal(None, x, 8000).set_spectrogram_parameters(
+        window_length_samples=window_length,
+        fft_length_samples=fft_length,
+        overlap_percent=overlap,
+        padding=padding,
+        scaling=scaling,
+    )
+    y = dsp.transforms.istft(s.get_spectrogram()[2], original_signal=s)
+    np.testing.assert_allclose(y.time_data, x, atol=1e-13)
+
+
+def test_stft_of_a_stationary_sine():
+    """An amplitude spectrum shows the rms value of a sine that lies on a bin,
+    in every frame, whatever the window is."""
+    fs, amplitude = 8000, 0.5
+    x = amplitude * np.sin(2 * np.pi * 1000 * np.arange(4096) / fs)
+    for window in (dsp.Window.Hann, dsp.Window.Blackman, dsp.Window.Boxcar):
+        s = dsp.Signal(None, x, fs).set_spectrogram_parameters(
+            window_length_samples=256,
+            window_type=window,
+            padding=False,
+            scaling=dsp.SpectrumScaling.AmplitudeSpectrum,
+        )
+        _, f, stft = s.get_spectrogram()
+        # The last frame goes beyond the end of the signal
+        np.testing.assert_allclose(
+            np.abs(stft[np.argmin(np.abs(f - 1000)), :-1, 0]),
+            amplitude / np.sqrt(2),
+            rtol=1e-6,
+        )
+
+
+@pytest.mark.parametrize("length", [500, 501])
+def test_analytic_signal_has_no_negative_frequencies(length):
+    """Real part unchanged; one-sided spectrum, doubled except for DC (and
+    Nyquist, which only exists for an even length)."""
+    x = np.random.default_rng(1).normal(0.05, 0.1, (length, 2))
+    s = dsp.transforms.hilbert(dsp.Signal(None, x, 8000))
+    np.testing.assert_allclose(s.time_data, x, atol=1e-14)
+    analytic = np.fft.fft(s.time_data + 1j * s.time_data_imaginary, axis=0)
+    expected = np.fft.fft(x, axis=0)
+    half = (length + 1) // 2
+    expected[1:half] *= 2
+    expected[length // 2 + 1 :] = 0
+    np.testing.assert_allclose(analytic, expected, atol=1e-11)
+
+
+def test_mid_side_is_reversible():
+    x = np.random.default_rng(2).normal(0, 0.1, (100, 2))
+    s = dsp.Signal(None, x, 8000)
+    mid_side = dsp.transforms.stereo_mid_side(s, True)
+    # Equal channels have no side signal, opposite ones no mid signal
+    side = np.stack([x[:, 0], x[:, 0]], axis=1)
+    y = dsp.transforms.stereo_mid_side(dsp.Signal(None, side, 8000), True)
+    np.testing.assert_allclose(y.time_data[:, 1], 0.0, atol=1e-16)
+    back = dsp.transforms.stereo_mid_side(mid_side, False)
+    np.testing.assert_allclose(back.time_data, x, atol=1e-15)

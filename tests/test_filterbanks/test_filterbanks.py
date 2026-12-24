@@ -755,3 +755,112 @@ class TestFilterbanksModule:
                 zero_phase=True,
                 downsample=True,
             )
+
+
+class TestCrossoversAndEqualizers:
+    fs_hz = 48000
+
+    @pytest.mark.parametrize("order", [2, 4, 8])
+    def test_linkwitz_riley_is_6_db_down_and_in_phase_at_the_crossover(self, order):
+        """What defines a Linkwitz-Riley crossover: both bands have half the
+        amplitude at the crossover frequency, and add up coherently."""
+        frequency_hz = 1500.0  # on a bin
+        n = 2**12
+        fb = dsp.filterbanks.linkwitz_riley_crossovers(
+            [frequency_hz], order, self.fs_hz
+        )
+        x = np.zeros(n)
+        x[0] = 1.0
+        bands = fb.filter_signal(
+            dsp.Signal(None, x, self.fs_hz), dsp.FilterBankMode.Parallel
+        )
+        h = np.fft.rfft([b.time_data[:, 0] for b in bands.bands], axis=1)
+        low, high = h[:, int(frequency_hz * n / self.fs_hz)]
+        assert abs(low) == pytest.approx(0.5, abs=1e-6)
+        assert low == pytest.approx(high, abs=1e-6)
+        np.testing.assert_allclose(np.abs(np.sum(h, axis=0)), 1.0, atol=1e-6)
+
+    def test_linkwitz_riley_zero_phase_bands_add_up_to_the_input(self):
+        n = 2**12
+        x = np.zeros((n, 2))
+        x[n // 2] = [0.5, -0.25]
+        fb = dsp.filterbanks.linkwitz_riley_crossovers([1000, 4000], 4, self.fs_hz)
+        bands = fb.filter_signal(
+            dsp.Signal(None, x, self.fs_hz),
+            dsp.FilterBankMode.Parallel,
+            zero_phase=True,
+        )
+        assert bands.number_of_bands == 3
+        np.testing.assert_allclose(bands.collapse().time_data, x, atol=1e-6)
+
+    def test_linkwitz_riley_state_is_carried_between_blocks(self):
+        """Blocks of different lengths give the same as the whole signal, for
+        each channel and band."""
+        x = np.random.default_rng(0).normal(0, 0.1, (500, 2))
+        fb = dsp.filterbanks.linkwitz_riley_crossovers([500, 2000, 6000], 4, self.fs_hz)
+
+        def filter_block(block):
+            bands = fb.filter_signal(
+                dsp.Signal(None, block, self.fs_hz),
+                dsp.FilterBankMode.Parallel,
+                activate_zi=True,
+            )
+            return np.stack([b.time_data for b in bands.bands])
+
+        fb.initialize_zi(2)
+        whole = filter_block(x)
+        fb.initialize_zi(2)
+        blocks = [filter_block(b) for b in np.split(x, [123, 300])]
+        np.testing.assert_allclose(np.concatenate(blocks, axis=1), whole, atol=1e-13)
+
+    def test_c_weighting_matches_iec_61672_reference_values(self):
+        """Same table as for the A-weighting (rounded to 0.1 dB). The high
+        sampling rate keeps the warping of the bilinear transform small."""
+        table = {31.5: -3.0, 63: -0.8, 125: -0.2, 1000: 0.0, 4000: -0.8, 8000: -3.0}
+        filt = dsp.filterbanks.weighting_filter(
+            a_weighting=False, sampling_rate_hz=4 * self.fs_hz
+        )
+        h = filt.get_transfer_function(np.array(list(table), dtype=float))
+        np.testing.assert_allclose(
+            20 * np.log10(np.abs(h.squeeze())), list(table.values()), atol=0.1
+        )
+
+    def test_octave_bands_have_their_edges_at_minus_3_db(self):
+        """The bands are Butterworth filters between the cutoff frequencies of
+        the fraction, so they cross there, and are 0 dB at the center."""
+        fb, center, (lower, upper) = dsp.filterbanks.fractional_octave_bands(
+            (125, 4000), octave_fraction=3, sampling_rate_hz=self.fs_hz
+        )
+        np.testing.assert_allclose(upper / lower, 2 ** (1 / 3), rtol=3e-3)
+        for n in range(fb.number_of_filters):
+            f = np.array([lower[n], np.sqrt(lower[n] * upper[n]), upper[n]])
+            h = np.abs(fb.filters[n].get_transfer_function(f).squeeze())
+            np.testing.assert_allclose(h, [0.5**0.5, 1.0, 0.5**0.5], rtol=2e-3)
+
+    def test_matched_biquad_gains(self):
+        """The matched peaking filter has unity gain at DC and its maximum, with
+        the exact gain, at its frequency. Its purpose is to follow the analogue
+        filter up to Nyquist, where the bilinear transform always gives 0 dB."""
+        frequency_hz, gain_db, q = 10e3, 12.0, 1.0
+        filt = dsp.filterbanks.matched_biquad(
+            dsp.BiquadEqType.Peaking, frequency_hz, gain_db, q, self.fs_hz
+        )
+        f = np.arange(0.0, self.fs_hz / 2 + 1, 50.0)
+        h = np.abs(filt.get_transfer_function(f).squeeze())
+        s, a = 1j * f / frequency_hz, 10 ** (gain_db / 40)
+        analog = np.abs((s**2 + s * a / q + 1) / (s**2 + s / a / q + 1))
+        assert h[0] == pytest.approx(1.0)
+        assert f[np.argmax(h)] == frequency_hz
+        assert np.max(h) == pytest.approx(10 ** (gain_db / 20))
+        assert abs(h[-1] - analog[-1]) < 0.3 * abs(1.0 - analog[-1])
+
+    @pytest.mark.parametrize("order", [30, 64])
+    def test_complementary_fir_adds_up_to_a_delay(self, order):
+        """A type I linear-phase filter and its complement: delta[n - order/2]"""
+        fir = dsp.Filter.fir_filter(
+            order, 5000.0, dsp.FilterPassType.Lowpass, self.fs_hz
+        )
+        complement = dsp.filterbanks.complementary_fir_filter(fir)
+        expected = np.zeros(order + 1)
+        expected[order // 2] = 1.0
+        np.testing.assert_allclose(fir.ba[0] + complement.ba[0], expected, atol=1e-15)

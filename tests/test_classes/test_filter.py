@@ -479,3 +479,143 @@ class TestFilterStabilityMinimumPhaseInverse:
         _, h = sig.sosfreqz(pinking.sos, f, fs=self.fs)
         _, hi = sig.sosfreqz(pinking.get_inverse().sos, f, fs=self.fs)
         np.testing.assert_allclose(np.abs(h * hi), 1.0, rtol=1e-9)
+
+
+class TestBiquadResponses:
+    fs_hz = 48000
+    frequency_hz = 6000.0
+    gain_db = 9.0
+    q = 1.7
+
+    def _prototype(self, eq_type, s):
+        """Analogue prototypes of the audio EQ cookbook (Bristow-Johnson), with
+        the frequency normalized to 1."""
+        t = dsp.BiquadEqType
+        q, a = self.q, 10 ** (self.gain_db / 40)
+        resonance = s**2 + s / q + 1
+        root = np.sqrt(a) / q * s
+        # Types without a gain in the cookbook: it scales the whole response
+        gain = a**2
+        return {
+            t.Lowpass: gain / resonance,
+            t.Highpass: gain * s**2 / resonance,
+            t.BandpassSkirt: gain * s / resonance,
+            t.BandpassPeak: gain * s / q / resonance,
+            t.Notch: gain * (s**2 + 1) / resonance,
+            t.Allpass: gain * (s**2 - s / q + 1) / resonance,
+            t.Peaking: (s**2 + s * a / q + 1) / (s**2 + s / a / q + 1),
+            t.Lowshelf: a * (s**2 + root + a) / (a * s**2 + root + 1),
+            t.Highshelf: a * (a * s**2 + root + 1) / (s**2 + root + a),
+        }[eq_type]
+
+    @pytest.mark.parametrize(
+        "eq_type",
+        [
+            dsp.BiquadEqType.Lowpass,
+            dsp.BiquadEqType.Highpass,
+            dsp.BiquadEqType.BandpassSkirt,
+            dsp.BiquadEqType.BandpassPeak,
+            dsp.BiquadEqType.Notch,
+            dsp.BiquadEqType.Allpass,
+            dsp.BiquadEqType.Peaking,
+            dsp.BiquadEqType.Lowshelf,
+            dsp.BiquadEqType.Highshelf,
+        ],
+    )
+    def test_second_order_types_match_their_prototype(self, eq_type):
+        """The bilinear transform maps the prototype exactly, with
+        `s = j tan(w/2) / tan(w0/2)`."""
+        filt = dsp.Filter.biquad(
+            eq_type, self.frequency_hz, self.gain_db, self.q, self.fs_hz
+        )
+        f = np.array([20.0, 500.0, 3000.0, 6000.0, 9000.0, 15000.0, 23000.0])
+        s = 1j * np.tan(np.pi * f / self.fs_hz)
+        s /= np.tan(np.pi * self.frequency_hz / self.fs_hz)
+        np.testing.assert_allclose(
+            filt.get_transfer_function(f).squeeze(),
+            self._prototype(eq_type, s),
+            atol=1e-10,
+        )
+
+    @pytest.mark.parametrize(
+        "eq_type, prototype",
+        [
+            (dsp.BiquadEqType.LowpassFirstOrder, lambda s: 1 / (1 + s)),
+            (dsp.BiquadEqType.HighpassFirstOrder, lambda s: s / (1 + s)),
+            (dsp.BiquadEqType.AllpassFirstOrder, lambda s: (1 - s) / (1 + s)),
+        ],
+    )
+    def test_first_order_types_match_their_prototype(self, eq_type, prototype):
+        filt = dsp.Filter.biquad(eq_type, self.frequency_hz, 0.0, 1.0, self.fs_hz)
+        f = np.array([20.0, 500.0, 6000.0, 15000.0, 23000.0])
+        s = 1j * np.tan(np.pi * f / self.fs_hz)
+        s /= np.tan(np.pi * self.frequency_hz / self.fs_hz)
+        np.testing.assert_allclose(
+            filt.get_transfer_function(f).squeeze(), prototype(s), atol=1e-10
+        )
+
+
+class TestFilterResamplingAndState:
+    fs_hz = 8000
+
+    @pytest.mark.parametrize("order, factor", [(30, 2), (31, 3), (48, 4)])
+    def test_fir_upsampling_equals_zero_stuffing_and_convolution(self, order, factor):
+        """The polyphase structure must give what upsampling with zeros and
+        filtering at the high rate gives, for all channels."""
+        filt = dsp.Filter.fir_filter(
+            order,
+            self.fs_hz / 2,
+            dsp.FilterPassType.Lowpass,
+            self.fs_hz * factor,
+        )
+        x = np.random.default_rng(0).normal(0, 0.1, (200, 2))
+        y = filt.filter_and_resample_signal(
+            dsp.Signal(None, x, self.fs_hz), self.fs_hz * factor
+        )
+        assert y.sampling_rate_hz == self.fs_hz * factor
+
+        expected = sig.upfirdn(filt.ba[0], x, up=factor, axis=0) * factor
+        # The delay of the filter is compensated (to the sample)
+        expected = expected[order // 2 :]
+        n = len(y) - order
+        np.testing.assert_allclose(y.time_data[:n], expected[:n], atol=1e-12)
+
+    def test_zero_phase_filtering_squares_the_magnitude(self):
+        """Forwards and backwards: |H|**2 and no phase, for IIR and FIR."""
+        n = 2048
+        x = np.zeros((n, 2))
+        x[n // 2] = [1.0, -0.5]
+        f = np.fft.rfftfreq(n, 1 / self.fs_hz)
+        for filt in (
+            dsp.Filter.iir_filter(3, 1000.0, dsp.FilterPassType.Lowpass, self.fs_hz),
+            dsp.Filter.fir_filter(30, 1000.0, dsp.FilterPassType.Lowpass, self.fs_hz),
+        ):
+            y = filt.filter_signal(dsp.Signal(None, x, self.fs_hz), zero_phase=True)
+            h = np.fft.rfft(np.roll(y.time_data, -(n // 2), axis=0), axis=0)
+            expected = np.abs(filt.get_transfer_function(f).squeeze()) ** 2
+            np.testing.assert_allclose(h[:, 0], expected, atol=1e-9)
+            np.testing.assert_allclose(h[:, 1], -0.5 * expected, atol=1e-9)
+
+    def test_filtering_of_selected_channels_leaves_the_others(self):
+        filt = dsp.Filter.iir_filter(2, 1000.0, dsp.FilterPassType.Lowpass, self.fs_hz)
+        x = np.random.default_rng(1).normal(0, 0.1, (300, 3))
+        y = filt.filter_signal(dsp.Signal(None, x, self.fs_hz), channels=[2, 0])
+        expected = x.copy()
+        for ch in (0, 2):
+            expected[:, ch] = sig.sosfilt(filt.sos, x[:, ch])
+        np.testing.assert_allclose(y.time_data, expected, atol=1e-13)
+
+    def test_group_delay_of_first_order_allpass(self):
+        """tau(w) = (1 - c**2) / (1 + 2 c cos(w) + c**2) samples for
+        H = (c + z^-1) / (1 + c z^-1)."""
+        c = 0.4
+        filt = dsp.Filter.from_ba([c, 1.0], [1.0, c], self.fs_hz)
+        f = np.array([10.0, 500.0, 2000.0, 3900.0])
+        w = 2 * np.pi * f / self.fs_hz
+        expected = (1 - c**2) / (1 + 2 * c * np.cos(w) + c**2)
+        np.testing.assert_allclose(
+            filt.get_group_delay(f, in_seconds=False).squeeze(), expected, rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            filt.get_group_delay(f).squeeze(), expected / self.fs_hz, rtol=1e-6
+        )

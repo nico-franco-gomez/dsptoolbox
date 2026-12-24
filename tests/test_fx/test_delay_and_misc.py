@@ -89,3 +89,20 @@ class TestEffectsModule:
         assert 2 / 3 == dsp.effects.get_frequency_from_musical_rhythm(
             "dotted quarter", 60
         )
+
+
+def test_saturated_delay_follows_its_recursion():
+    """y[n] = x[n] + g * f(y[n - D]), with f(x) = arctan(2x) / 2, for every
+    channel. The output is scaled to the peak level of the input."""
+    fs_hz, feedback = 1000, 0.6
+    x = np.random.default_rng(0).normal(0, 0.2, (300, 2))
+    delay = dsp.effects.DigitalDelay(40, feedback=feedback)
+    delay.set_advanced_parameters(dsp.effects.SaturationType.Arctan)
+    y = delay.apply(dsp.Signal(None, x, fs_hz)).time_data
+
+    expected = np.zeros((len(y), 2))
+    expected[: len(x)] = x
+    for n in range(40, len(y)):
+        expected[n] += feedback * 0.5 * np.arctan(2 * expected[n - 40])
+    expected *= np.max(np.abs(x), axis=0) / np.max(np.abs(expected), axis=0)
+    np.testing.assert_allclose(y, expected, atol=1e-13)

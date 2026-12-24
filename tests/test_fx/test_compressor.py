@@ -152,3 +152,25 @@ class TestEffectsModule:
             comp.set_advanced_parameters(mix_percent=0)
         with pytest.raises(AssertionError):
             comp.set_advanced_parameters(mix_percent=150)
+
+
+def test_hard_knee_upward_compression_matches_closed_form():
+    """Upward compression raises what lies below the threshold: the distance to
+    it is divided by the ratio. Above it, nothing changes."""
+    fs_hz = 8000
+    comp = dsp.effects.Compressor(
+        threshold_dbfs=-20.0,
+        attack_time_ms=1.0,
+        release_time_ms=1.0,
+        ratio=4.0,
+        relative_to_peak_level=False,
+    )
+    comp.set_advanced_parameters(
+        knee_factor_db=0.0, downward_compression=False, automatic_make_up_gain=False
+    )
+    for level_db, expected_db in ((-40.0, -25.0), (-10.0, -10.0)):
+        # Constant magnitude, so that the level is constant as well
+        x = 10 ** (level_db / 20) * (-1.0) ** np.arange(fs_hz)
+        y = comp.apply(dsp.Signal(None, x, fs_hz)).time_data[:, 0]
+        settled = np.abs(y[fs_hz // 2 :])
+        np.testing.assert_allclose(20 * np.log10(settled), expected_db, atol=0.05)

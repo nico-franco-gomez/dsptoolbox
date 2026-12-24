@@ -278,3 +278,21 @@ def test_trimming_end_within_ir():
         np.testing.assert_allclose(rt[0], rt_expected, rtol=0.15)
     # Otherwise, this does not test anything
     assert n_ends_at_last_sample > 0
+
+
+def test_frequency_dependent_window_removes_a_reflection_at_high_frequencies():
+    """A reflection after 5 ms causes ripple of +-0.5 around 1. A window of 5
+    cycles is 50 ms long at 100 Hz and keeps it, but only 1 ms at 5 kHz."""
+    fs = 48000
+    td = np.zeros(4800)
+    td[1000] = 1.0
+    td[1000 + 240] = 0.5
+    spectrum = dsp.transfer_functions.window_frequency_dependent(
+        dsp.ImpulseResponse(None, td, fs), 5
+    )
+    f = spectrum.frequency_vector_hz
+    h = np.abs(spectrum.spectral_data[:, 0])
+    np.testing.assert_allclose(h[f > 5000], 1.0, atol=1e-2)
+    low = (f > 0) & (f < 150)
+    exact = np.abs(1 + 0.5 * np.exp(-2j * np.pi * f * 5e-3))
+    np.testing.assert_allclose(h[low], exact[low], atol=0.05)

@@ -328,3 +328,49 @@ class TestTransferFunctionsModule:
                 ir, time_average=time_average, normalize_energy=False
             )
             assert not np.allclose(on.time_data, off.time_data)
+
+
+@pytest.mark.parametrize(
+    "noise_at_input, expected", [(False, (0.5, 1.0)), (True, (0.25, 0.5))]
+)
+def test_bias_of_the_transfer_function_estimators(noise_at_input, expected):
+    """Gain of 0.5, with uncorrelated noise as strong as the signal it is added
+    to. H1 is only right with noise at the output, H2 only with noise at the
+    input: they are off by 1 + noise/signal. H3 is their geometric mean."""
+    fs = 8000
+    rng = np.random.default_rng(3)
+    u = rng.normal(0, 0.1, 60 * fs)
+    noise = rng.normal(0, 0.1, 60 * fs)
+    x = u + noise if noise_at_input else u
+    y = 0.5 * u if noise_at_input else 0.5 * (u + noise)
+    kinds = dsp.transfer_functions.TransferFunctionType
+    for mode, value in (
+        (kinds.H1, expected[0]),
+        (kinds.H2, expected[1]),
+        (kinds.H3, np.sqrt(expected[0] * expected[1])),
+    ):
+        h = dsp.transfer_functions.compute_transfer_function(
+            dsp.Signal(None, y, fs), dsp.Signal(None, x, fs), 256, mode
+        )
+        # About 3700 averages: standard deviation of 2 % per bin, 0.2 % of the mean
+        assert np.mean(np.abs(h.spectral_data[2:-2, 0])) == pytest.approx(
+            value, rel=0.01
+        )
+        assert np.max(np.abs(np.angle(h.spectral_data[2:-2, 0]))) < 0.1
+
+
+def test_transfer_function_of_channel_pairs():
+    """Several inputs: each output belongs to the input of the same channel. A
+    single input belongs to all outputs."""
+    fs = 8000
+    x = np.random.default_rng(4).normal(0, 0.1, (fs, 2))
+    gains = np.array([0.5, -2.0])
+    h1 = dsp.transfer_functions.TransferFunctionType.H1
+    for td_in, td_out in ((x, x * gains), (x[:, :1], x[:, :1] * gains)):
+        h = dsp.transfer_functions.compute_transfer_function(
+            dsp.Signal(None, td_out, fs), dsp.Signal(None, td_in, fs), 256, h1
+        )
+        # The first bins are affected by the detrending
+        np.testing.assert_allclose(
+            h.spectral_data[3:], np.tile(gains, (len(h) - 3, 1)), atol=1e-9
+        )

@@ -349,3 +349,67 @@ class TestStandardModule:
         np.testing.assert_allclose(
             low.calibration_factors, high.calibration_factors, rtol=1e-3
         )
+
+
+class TestCalibration:
+    fs_hz = 8000
+    t = np.arange(8000) / 8000
+
+    def _calibrator(self, amplitude):
+        return amplitude * np.sin(2 * np.pi * 1000 * self.t)
+
+    @pytest.mark.parametrize("high_snr", [True, False])
+    def test_each_channel_reads_the_level_of_the_calibrator(self, high_snr):
+        """94 dB SPL are 1 Pa rms (20 uPa * 10**(94/20) = 1.00237 Pa), whatever
+        the sensitivity of the channel."""
+        amplitudes = [0.1, 0.02]
+        calibration = dsp.CalibrationData(
+            (self._calibrator(amplitudes[0]), self.fs_hz), high_snr=high_snr
+        )
+        calibration.add_calibration_channel(
+            (self._calibrator(amplitudes[1]), self.fs_hz)
+        )
+        # The same pressure on both microphones, 6.02 dB below the calibrator
+        td = np.stack([0.5 * self._calibrator(a) for a in amplitudes], axis=1)
+        signal = dsp.Signal(None, td, self.fs_hz)
+        multiband = dsp.MultiBandSignal([signal, signal.apply_gain(-20.0)])
+
+        pressure = 0.5 * 20e-6 * 10 ** (94 / 20)
+        calibrated = calibration.calibrate_signal(signal)
+        assert calibrated.calibrated_signal
+        np.testing.assert_allclose(
+            np.sqrt(np.mean(calibrated.time_data**2, axis=0)), pressure, rtol=1e-9
+        )
+        for band, gain in zip(
+            calibration.calibrate_signal(multiband).bands, (1.0, 0.1), strict=True
+        ):
+            np.testing.assert_allclose(
+                np.sqrt(np.mean(band.time_data**2, axis=0)),
+                pressure * gain,
+                rtol=1e-9,
+            )
+
+    def test_one_calibration_channel_applies_to_all(self):
+        calibration = dsp.CalibrationData(
+            (self._calibrator(0.1), self.fs_hz), calibration_spl_db=114.0
+        )
+        x = np.random.default_rng(0).normal(0, 0.1, (100, 3))
+        calibrated = calibration.calibrate_signal(dsp.Signal(None, x, self.fs_hz))
+        factor = 20e-6 * 10 ** (114 / 20) / (0.1 / np.sqrt(2))
+        np.testing.assert_allclose(calibrated.time_data, x * factor, rtol=1e-9)
+
+
+class TestNormalizeChannels:
+    x = np.random.default_rng(1).normal(0, 0.05, (500, 2)) * np.array([1.0, 0.1])
+
+    def test_peak_of_each_channel_or_of_the_loudest(self):
+        signal = dsp.Signal(None, self.x, 8000)
+        target = 10 ** (-6 / 20)
+
+        peaks = np.max(np.abs(signal.normalize(-6.0, each_channel=True).time_data), 0)
+        np.testing.assert_allclose(peaks, target)
+
+        # A common gain keeps the level difference between the channels
+        common = signal.normalize(-6.0).time_data
+        assert np.max(np.abs(common)) == pytest.approx(target)
+        np.testing.assert_allclose(common / self.x, common[0, 0] / self.x[0, 0])

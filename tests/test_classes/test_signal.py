@@ -545,3 +545,76 @@ class TestSignal:
         )
         assert new.spectrum_method == dsp.SpectrumMethod.FFT
         assert s.spectrum_method == dsp.SpectrumMethod.WelchPeriodogram
+
+
+class TestSpectrumScalings:
+    fs = 8000
+
+    def _spectrum(self, x, scaling):
+        s = dsp.Signal(None, x, self.fs)
+        s = s.set_spectrum_parameters(
+            method=dsp.SpectrumMethod.FFT, scaling=scaling, pad_to_fast_length=False
+        )
+        return s.get_spectrum()
+
+    @pytest.mark.parametrize("length", [1000, 1001])
+    def test_powers_add_up_to_the_mean_square(self, length):
+        """Parseval: also for DC and, only for an even length, the Nyquist bin,
+        which exist only once in the two-sided spectrum."""
+        n = np.arange(length)
+        x = np.random.default_rng(0).normal(0, 0.1, (length, 2))
+        x[:, 0] += 0.2  # DC
+        x[:, 1] += 0.2 * (-1.0) ** n  # around Nyquist
+        mean_square = np.mean(x**2, axis=0)
+        scaling = dsp.SpectrumScaling
+        f, power = self._spectrum(x, scaling.PowerSpectrum)
+        np.testing.assert_allclose(np.sum(power, axis=0), mean_square)
+        _, density = self._spectrum(x, scaling.PowerSpectralDensity)
+        np.testing.assert_allclose(np.sum(density, axis=0) * f[1], mean_square)
+        _, amplitude = self._spectrum(x, scaling.AmplitudeSpectrum)
+        np.testing.assert_allclose(np.sum(np.abs(amplitude) ** 2, 0), mean_square)
+        _, density = self._spectrum(x, scaling.AmplitudeSpectralDensity)
+        np.testing.assert_allclose(np.sum(np.abs(density) ** 2, 0) * f[1], mean_square)
+
+    def test_fft_normalizations(self):
+        x = np.random.default_rng(1).normal(0, 0.1, (500, 2))
+        for scaling, norm in (
+            (dsp.SpectrumScaling.FFTBackward, "backward"),
+            (dsp.SpectrumScaling.FFTForward, "forward"),
+            (dsp.SpectrumScaling.FFTOrthogonal, "ortho"),
+        ):
+            _, sp = self._spectrum(x, scaling)
+            np.testing.assert_allclose(sp, np.fft.rfft(x, axis=0, norm=norm))
+
+
+class TestComplexTimeData:
+    """The imaginary part has to follow the channels."""
+
+    rng = np.random.default_rng(2)
+    x = rng.normal(0, 0.1, (200, 3)) + 1j * rng.normal(0, 0.1, (200, 3))
+    signal = dsp.Signal(None, x, 8000)
+
+    @staticmethod
+    def _data(signal):
+        return signal.time_data + 1j * signal.time_data_imaginary
+
+    def test_channel_operations(self):
+        s = self.signal
+        np.testing.assert_array_equal(
+            self._data(s.get_channels([2, 0])), self.x[:, [2, 0]]
+        )
+        np.testing.assert_array_equal(
+            self._data(s.remove_channel(1)), self.x[:, [0, 2]]
+        )
+        np.testing.assert_array_equal(
+            self._data(s.swap_channels([1, 2, 0])), self.x[:, [1, 2, 0]]
+        )
+        np.testing.assert_allclose(
+            self._data(s.sum_channels())[:, 0], np.sum(self.x, axis=1)
+        )
+
+    def test_appending_real_and_complex_channels(self):
+        real = dsp.Signal(None, self.x.real[:, :1], 8000)
+        combined = self.signal.append_signals([real])
+        np.testing.assert_array_equal(self._data(combined)[:, :3], self.x)
+        np.testing.assert_array_equal(self._data(combined)[:, 3], self.x.real[:, 0])

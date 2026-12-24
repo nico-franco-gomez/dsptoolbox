@@ -342,3 +342,68 @@ class TestSpectrum:
             close("all")
 
         np.testing.assert_allclose(curves[0], curves[1])
+
+
+class TestSpectrumFromKnownData:
+    f = np.arange(0.0, 1001.0, 100.0)
+
+    def _spectrum(self, complex_data=True):
+        rng = np.random.default_rng(0)
+        data = rng.normal(0, 1, (len(self.f), 2)) + 1j * rng.normal(
+            0, 1, (len(self.f), 2)
+        )
+        return dsp.Spectrum(self.f, data if complex_data else np.abs(data))
+
+    @pytest.mark.parametrize("length", [400, 402])
+    def test_round_trip_through_the_time_domain(self, length):
+        """A complex spectrum with all bins of an even length is invertible."""
+        fs = 8000
+        x = np.random.default_rng(1).normal(0, 0.1, (length, 2))
+        s = dsp.Signal(None, x, fs)
+        s = s.set_spectrum_parameters(
+            method=dsp.SpectrumMethod.FFT, pad_to_fast_length=False
+        )
+        y = dsp.Spectrum.from_signal(s, True).to_signal(fs)
+        np.testing.assert_allclose(y.time_data, x, atol=1e-14)
+
+    def test_energy_is_the_integral_of_the_squared_magnitude(self):
+        """Of |H|**2 = f, over the whole range and over a part of it."""
+        spectrum = dsp.Spectrum(self.f, np.sqrt(self.f)[:, None])
+        np.testing.assert_allclose(spectrum.get_energy(), 1000.0**2 / 2, rtol=1e-12)
+        np.testing.assert_allclose(
+            spectrum.get_energy(200.0, 600.0), (600.0**2 - 200.0**2) / 2, rtol=1e-12
+        )
+
+    def test_append_spectra_with_another_frequency_vector(self):
+        """The appended data is interpolated on the frequencies of the first."""
+        coarse = np.array([0.0, 500.0, 1000.0])
+        other = dsp.Spectrum(coarse, np.sqrt(np.array([1.0, 3.0, 2.0]))[:, None])
+        combined = self._spectrum(False).append_spectra([other])
+        assert combined.number_of_channels == 3
+        np.testing.assert_array_equal(combined.frequency_vector_hz, self.f)
+        # Linear interpolation of the power by default
+        np.testing.assert_allclose(
+            combined.spectral_data[:, 2] ** 2,
+            np.interp(self.f, coarse, [1.0, 3.0, 2.0]),
+        )
+
+    def test_channel_sums(self):
+        spectrum = self._spectrum()
+        data = spectrum.spectral_data
+        np.testing.assert_allclose(
+            spectrum.sum_channels(False).spectral_data[:, 0], np.sum(data, axis=1)
+        )
+        np.testing.assert_allclose(
+            spectrum.sum_channels(True).spectral_data[:, 0],
+            np.sqrt(np.sum(np.abs(data) ** 2, axis=1)),
+        )
+
+    def test_trim_keeps_the_data_of_the_remaining_bins(self):
+        spectrum = self._spectrum()
+        data = spectrum.spectral_data.copy()
+        lower = spectrum.trim(None, 400.0)
+        np.testing.assert_array_equal(lower.frequency_vector_hz, self.f[:5])
+        np.testing.assert_array_equal(lower.spectral_data, data[:5])
+        upper = spectrum.trim(400.0, None)
+        np.testing.assert_array_equal(upper.frequency_vector_hz, self.f[4:])
+        np.testing.assert_array_equal(upper.spectral_data, data[4:])
