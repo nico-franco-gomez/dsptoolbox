@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from .enums import DirectivityPattern
-from .octave_bands import _MAX_BANDS
+from .octave_bands import _MAX_BANDS, _expand_bands
 
 
 @dataclass(frozen=True)
@@ -95,30 +95,31 @@ class Orientation:
 
 @dataclass(frozen=True, init=False)
 class Directivity:
-    """First-order directivity of a source or a receiver. The gain for a sound
+    """First-order directivity of a source or a receiver, which can have a
+    different pattern and a different orientation in each octave band. The gain for a sound
     that leaves or arrives with an angle `theta` to the orientation is::
 
         gain = p + (1 - p) * cos(theta)
 
     It is 1 on the axis, and negative gains invert the polarity. The coefficient
-    `p` defines the pattern and can be different for each octave band.
+    `p` defines the pattern.
 
     Attributes
     ----------
     coefficients : tuple[float, ...]
         Coefficient `p` for all frequencies or for each octave band from 125 Hz.
-    orientation : Orientation
-        Direction with a gain of 1.
+    orientations : tuple[Orientation, ...]
+        Direction with a gain of 1, for all frequencies or for each octave band.
 
     """
 
     coefficients: tuple[float, ...]
-    orientation: Orientation
+    orientations: tuple[Orientation, ...]
 
     def __init__(
         self,
         pattern: DirectivityPattern | float | Sequence[DirectivityPattern | float],
-        orientation: Orientation | None = None,
+        orientation: Orientation | Sequence[Orientation] | None = None,
     ) -> None:
         """Directivity from a pattern and an orientation.
 
@@ -130,9 +131,11 @@ class Directivity:
             a sequence, there is one for each octave band (125, 250, 500, 1000,
             2000, 4000, 8000, 16000 Hz). The last one is also used for the
             higher bands.
-        orientation : Orientation, None, optional
-            Direction in which the source or the receiver points. Pass None to
-            use the default orientation (along x). Default: None.
+        orientation : Orientation, sequence of them, None, optional
+            Direction in which the source or the receiver points. With a
+            sequence, there is one for each octave band as for `pattern`. Their
+            lengths can be different. Pass None to use the default orientation
+            (along x). Default: None.
 
         Examples
         --------
@@ -149,6 +152,12 @@ class Directivity:
                 Orientation.towards(source_position, receiver_position),
             )
 
+        Cardioid that points upwards at 125 Hz and to the front above::
+
+            directivity = Directivity(
+                P.Cardioid, [Orientation(elevation_deg=90), Orientation()]
+            )
+
         """
         patterns = list(pattern) if isinstance(pattern, Iterable) else [pattern]
         coefficients = tuple(
@@ -162,18 +171,40 @@ class Directivity:
             "Coefficients of the directivity must be between 0 and 1"
         )
         object.__setattr__(self, "coefficients", coefficients)
-        object.__setattr__(self, "orientation", orientation or Orientation())
+        if orientation is None:
+            orientation = Orientation()
+        orientations = (
+            (orientation,)
+            if isinstance(orientation, Orientation)
+            else tuple(orientation)
+        )
+        assert 1 <= len(orientations) <= _MAX_BANDS, (
+            f"There must be between 1 and {_MAX_BANDS} octave bands"
+        )
+        object.__setattr__(self, "orientations", orientations)
 
     @property
     def number_of_bands(self) -> int:
-        return len(self.coefficients)
+        """Number of octave bands with their own pattern or orientation."""
+        return max(len(self.coefficients), len(self.orientations))
+
+    def _band_values(
+        self, number_of_bands: int
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Coefficients with shape (band) and unit vectors of the orientations
+        with shape (band, xyz)."""
+        vectors = np.array([o.vector for o in self.orientations])
+        return (
+            _expand_bands(np.array(self.coefficients), number_of_bands),
+            _expand_bands(vectors.T, number_of_bands).T,
+        )
 
     @property
     def directivity_factor(self) -> NDArray[np.float64]:
         """Ratio (Q) of the squared gain on the axis to its mean over all
         directions, for each band. The critical distance grows with its square
         root."""
-        p = np.array(self.coefficients)
+        p, _ = self._band_values(self.number_of_bands)
         return 1 / (p**2 + (1 - p) ** 2 / 3)
 
     @property
@@ -198,8 +229,6 @@ class Directivity:
 
         """
         directions = np.asarray(directions, dtype=np.float64)
-        cosine = (directions @ self.orientation.vector) / np.linalg.norm(
-            directions, axis=-1
-        )
-        p = np.array(self.coefficients)
-        return p + (1 - p) * cosine[..., None]
+        p, orientations = self._band_values(self.number_of_bands)
+        distance = np.linalg.norm(directions, axis=-1, keepdims=True)
+        return p + (1 - p) * (directions @ orientations.T) / distance

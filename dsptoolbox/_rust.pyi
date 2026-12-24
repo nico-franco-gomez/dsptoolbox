@@ -151,3 +151,14 @@ def squeeze_scale(
     delay: float,
     weight: float,
 ) -> None: ...
+
+# Room acoustics
+def sum_image_sources(
+    coordinates: list[NDArray[np.float64]],
+    gains: list[NDArray[np.float64]],
+    projections: list[list[NDArray[np.float64]]],
+    coefficients: NDArray[np.float64],
+    radius: float,
+    samples_per_meter: float,
+    length_samples: int,
+) -> NDArray[np.float64]: ...

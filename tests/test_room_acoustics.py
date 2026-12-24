@@ -294,16 +294,51 @@ class TestRoomAcousticsModule:
             max_order=4,
         )
 
+    @pytest.fixture(params=["rust", "python"])
+    def images_backend(self, request, monkeypatch):
+        backend = dsp.room_acoustics.image_sources
+        if request.param == "python":
+            monkeypatch.setattr(backend, "_sum_images_rust", None)
+        elif backend._sum_images_rust is None:
+            pytest.skip("Rust extension is not available")
+
+    @pytest.mark.parametrize("bands", [1, 3, 8])
+    def test_sum_images_rust_backend_parity(self, bands, monkeypatch):
+        backend = dsp.room_acoustics.image_sources
+        if backend._sum_images_rust is None:
+            pytest.skip("Rust extension is not available")
+        alpha = _rng.uniform(0.1, 0.9, (6, bands))
+        by_band = Directivity(
+            _rng.uniform(0, 1, bands),
+            [Orientation(*_rng.uniform(-90, 90, 2)) for _ in range(bands)],
+        )
+        inputs = ([6, 4.5, 2.8], alpha, [1, 1.2, 1.2], [4.2, 2.9, 1.2])
+        # Short, and long enough for several threads
+        for length in (1000, 15000):
+            for directivities in ((None, None), (by_band, None), (by_band, by_band)):
+                settings = (*inputs, length, None, 48000, *directivities)
+                actual = backend._generate_rir(*settings)
+                with monkeypatch.context() as m:
+                    m.setattr(backend, "_sum_images_rust", None)
+                    expected = backend._generate_rir(*settings)
+                assert actual.shape == (length, bands)
+                np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-14)
+
     @pytest.mark.parametrize("dimensions", [(9, 5, 2.5), (2.4, 3, 30)])
     @pytest.mark.parametrize("directive", [None, "different", "same"])
-    def test_generate_synthetic_rir_contains_all_images(self, dimensions, directive):
+    def test_generate_synthetic_rir_contains_all_images(
+        self, dimensions, directive, images_backend
+    ):
         # Against the sum over single images, with other walls and directivities
         # in each band
         fs, length = 16000, 800
         dimensions = np.array(dimensions, dtype=float)
         source, receiver = 0.2 * dimensions, 0.7 * dimensions
         alpha = _rng.uniform(0.1, 0.9, (6, 2))
-        source_d = Directivity([0.7, 0.2], Orientation(25, 40)) if directive else None
+        source_d = None
+        if directive:
+            orientations = [Orientation(25, 40), Orientation(-70, 10)]
+            source_d = Directivity([0.7, 0.2], orientations)
         receiver_d = Directivity(0.4, Orientation(-130, -20)) if directive else None
         if directive == "same":  # one object for both
             receiver_d = source_d
@@ -432,6 +467,15 @@ class TestRoomAcousticsModule:
         )
         index = Directivity(P.Hypercardioid).directivity_index_db
         assert np.isclose(index, 10 * np.log10(4))
+        # Another orientation in each band, and fewer coefficients
+        d = Directivity([1.0, P.Cardioid], [orientation, orientation, Orientation()])
+        assert d.number_of_bands == 3
+        np.testing.assert_allclose(
+            d.get_gain([axis, [1, 0, 0]]), [[1, 1, 0.5], [1, 0.5, 1]], atol=1e-15
+        )
+        np.testing.assert_allclose(d.directivity_factor, [1, 3, 3])
+        with pytest.raises(AssertionError):
+            Directivity(P.Cardioid, [])
         # Custom coefficient
         gain = Directivity(0.85, orientation).get_gain([axis, -axis])
         np.testing.assert_allclose(gain, [[1], [0.7]])

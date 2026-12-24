@@ -2,6 +2,8 @@
 Synthetic room impulse responses with the image source model
 """
 
+from collections.abc import Callable
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -11,6 +13,12 @@ from ..standard.enums import FilterPassType, IirDesignMethod
 from .directivity import Directivity
 from .octave_bands import _expand_bands, _join_bands
 from .rooms import ShoeboxRoom
+
+_sum_images_rust: Callable | None
+try:
+    from .._rust import sum_image_sources as _sum_images_rust
+except ImportError:
+    _sum_images_rust = None
 
 _SPEED_OF_SOUND = 343.0
 
@@ -218,6 +226,14 @@ def _generate_rir(
         [alpha.shape[1]] + [d.number_of_bands for d, _ in directivities]
     )
     reflection = np.sqrt(1 - _expand_bands(alpha, number_of_bands))
+    # Gain of a directivity for the band b and the direction n, with the
+    # orientation o: p[b] + n @ ((1 - p[b]) * o[b])
+    coefficients = np.ones((len(directivities), number_of_bands))
+    axes_of_directivities = []
+    for ind, (directivity, _) in enumerate(directivities):
+        p, orientations = directivity._band_values(number_of_bands)
+        coefficients[ind] = p
+        axes_of_directivities.append((1 - p[:, None]) * orientations)
 
     # Farthest image that is still rounded to a sample of the RIR
     radius = (length_samples - 0.5) * _SPEED_OF_SOUND / sr
@@ -236,50 +252,94 @@ def _generate_rir(
         order = np.arange(-limit, limit + 1)[:, None]
         u = np.array([0, 1])
         x = (1 - 2 * u) * s_pos[axis] - r_pos[axis] + 2 * order * room_dim[axis]
-        gain = beta_1[:, None, None] ** np.abs(order - u) * beta_2[
-            :, None, None
-        ] ** np.abs(order)
+        gain = (
+            beta_1 ** np.abs(order - u)[..., None]
+            * beta_2 ** (np.abs(order)[..., None])
+        )
         near = np.abs(x) < radius
         coordinates.append(x[near])
-        gains.append(gain[:, near])
-        for (directivity, is_source), projection in zip(
-            directivities, projections, strict=True
-        ):
-            o = directivity.orientation.vector[axis]
+        gains.append(np.broadcast_to(gain, x.shape + (number_of_bands,))[near])
+        for ind, (_, is_source) in enumerate(directivities):
             # Sound arrives from the direction of the image. It leaves the image
             # towards the receiver, and the image is mirrored for odd orders
             direction = -x * (1 - 2 * u) if is_source else x
-            projection.append((direction * o)[near])
+            projections[ind].append(
+                direction[near][:, None] * axes_of_directivities[ind][:, axis]
+            )
+    sum_images = _sum_images_rust or _sum_images_python
+    return sum_images(
+        coordinates,
+        gains,
+        projections,
+        coefficients,
+        radius,
+        sr / _SPEED_OF_SOUND,
+        length_samples,
+    )
 
+
+def _sum_images_python(
+    coordinates: list[NDArray[np.float64]],
+    gains: list[NDArray[np.float64]],
+    projections: list[list[NDArray[np.float64]]],
+    coefficients: NDArray[np.float64],
+    radius: float,
+    samples_per_meter: float,
+    length_samples: int,
+) -> NDArray[np.float64]:
+    """Core computation (Eq. 1) for all combinations of the three axes. This is
+    the fallback of the Rust backend, with the same parameters.
+
+    Parameters
+    ----------
+    coordinates : list[NDArray[np.float64]]
+        For each axis, coordinates of the images relative to the receiver.
+    gains : list[NDArray[np.float64]]
+        For each axis, gains by reflection with shape (image, band).
+    projections : list[list[NDArray[np.float64]]]
+        For each directivity and axis, part of the images in the directional
+        gain times the distance, with shape (image, band).
+    coefficients : NDArray[np.float64]
+        Omnidirectional gain with shape (directivity, band).
+    radius : float
+        Images from this distance on are left out.
+    samples_per_meter : float
+        Delay in samples for each meter.
+    length_samples : int
+        Length of the output.
+
+    Returns
+    -------
+    NDArray[np.float64]
+        Sum with shape (time sample, band).
+
+    """
     # All combinations of two axes, sorted by their distance
     (x, y, z), (gain_x, gain_y, gain_z) = coordinates, gains
+    number_of_bands = gain_x.shape[1]
     yz = (y[:, None] ** 2 + z**2).ravel()
     order_yz = np.argsort(yz)
     yz = yz[order_yz]
-    gain_yz = (gain_y[:, :, None] * gain_z[:, None, :]).reshape(number_of_bands, -1)
-    gain_yz = gain_yz[:, order_yz]
+    gain_yz = (gain_y[:, None] * gain_z).reshape(-1, number_of_bands)[order_yz].T
     projections_yz = [
-        (p_y[:, None] + p_z).ravel()[order_yz] for _, p_y, p_z in projections
+        (p_y[:, None] + p_z).reshape(-1, number_of_bands)[order_yz].T
+        for _, p_y, p_z in projections
     ]
 
-    # Core computation (Eq. 1) for the images inside the radius. Several can
-    # arrive in the same sample
+    # Several images can arrive in the same sample
     rir = np.zeros((length_samples, number_of_bands))
     for ind, x_image in enumerate(x):
         n = np.searchsorted(yz, radius**2 - x_image**2)
         distance = np.sqrt(x_image**2 + yz[:n])
-        samples = (distance * sr / _SPEED_OF_SOUND + 0.5).astype(np.int64)
+        samples = (distance * samples_per_meter + 0.5).astype(np.int64)
         spreading = 1 / (4 * np.pi * distance)
-        cosines = [
-            (p[0][ind] + p_yz[:n]) / distance
-            for p, p_yz in zip(projections, projections_yz, strict=True)
-        ]
         for band in range(number_of_bands):
-            weights = gain_x[band, ind] * gain_yz[band, :n] * spreading
-            for (directivity, _), cosine in zip(directivities, cosines, strict=True):
-                c = directivity.coefficients
-                p = c[min(band, len(c) - 1)]
-                weights *= p + (1 - p) * cosine
+            weights = gain_x[ind, band] * gain_yz[band, :n] * spreading
+            for p, p_xyz, p_yz in zip(
+                coefficients, projections, projections_yz, strict=True
+            ):
+                projection = p_xyz[0][ind, band] + p_yz[band, :n]
+                weights *= p[band] + projection / distance
             rir[:, band] += np.bincount(samples, weights, length_samples)[
                 :length_samples
             ]

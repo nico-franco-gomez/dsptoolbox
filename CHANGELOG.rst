@@ -70,7 +70,8 @@ Added
   materials in octave bands, a selection from the database of pyroomacoustics
 - `Directivity`, `DirectivityPattern` and `Orientation` in ``room_acoustics``:
   first-order directivities (omnidirectional, cardioids, figure-of-eight or any
-  custom coefficient), also different for each octave band. `generate_synthetic_rir` regards them with
+  custom coefficient). Pattern and orientation can be different for each octave
+  band. `generate_synthetic_rir` regards them with
   `source_directivity` and `receiver_directivity`
 - `Wall`, `ShoeboxRoom.set_wall_absorption` and the parameter `wall_absorption`
   of `ShoeboxRoom`: absorption of each wall from materials or coefficients. The
@@ -187,11 +188,12 @@ Misc
   classes are in base classes). The public names of the modules are the same,
   but imports from the inner files (e.g.,
   ``dsptoolbox.transforms.transforms``) must use the module instead
-- `room_acoustics.generate_synthetic_rir` is much faster: from 3.6 s to 16 ms
+- `room_acoustics.generate_synthetic_rir` is much faster: from 3.6 s to 2 ms
   for one second in a room of 76 m³ with a reverberation time of 1 s, and from
-  37 s to 0.11 s with seven bands of detailed absorption (without numba). The
+  37 s to 13 ms with seven bands of detailed absorption (without numba). The
   image sources are combined from the three directions, and those that arrive
-  after the end are left out. Numba is no longer used
+  after the end are left out. The sum is computed in Rust with several threads,
+  or in NumPy without the extension (14 ms and 0.11 s). Numba is no longer used
 - `filterbanks.arma` documents the poor conditioning of polynomial coefficients
   for clustered (e.g., low-frequency) poles at high orders
 - `room_acoustics.reverb_time` with `ReverbTime.Adaptive` is about twice as
