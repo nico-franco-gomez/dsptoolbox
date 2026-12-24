@@ -104,7 +104,7 @@ def test_detrending_removes_a_constant():
     s = s.set_spectrum_parameters(scaling=dsp.SpectrumScaling.AmplitudeSpectrum)
     assert np.max(np.abs(s.get_spectrum()[1])) < 1e-12
     s = s.set_spectrogram_parameters(padding=False, detrend=True)
-    assert np.max(np.abs(s.get_spectrogram()[2][:, :8])) < 1e-10
+    assert np.max(np.abs(s.get_spectrogram()[2])) < 1e-10
 
 
 def test_smoothing_applies_to_welch():

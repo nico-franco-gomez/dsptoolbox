@@ -86,6 +86,8 @@ def istft(
       that the original signal was zero-padded in the end. If the original
       signal is passed, the output will have the same length. If not, it might
       be longer by an amount of samples smaller than a window size.
+    - Without padding, the samples after the last complete frame are not part of
+      the STFT. They are 0 in the output.
     - The power scalings discard the phase, so that they cannot be inverted.
     - It is important to notice that if the original signal was detrended,
       this can not be recovered and might lead to small distortions in the

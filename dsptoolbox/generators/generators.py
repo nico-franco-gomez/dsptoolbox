@@ -450,8 +450,10 @@ def oscillator(
     number_of_channels : int, optional
         Number of channels to be created. Default: 1.
     uncorrelated : bool, optional
-        When `True`, each channel gets a random phase shift so that the signals
-        are not perfectly correlated. Default: `False`.
+        When `True`, each harmonic of each channel gets a random phase shift so
+        that the signals are not perfectly correlated. The magnitude spectrum
+        stays, but the waveform is then no longer a square, triangle or
+        sawtooth. Default: `False`.
     fade : FadeType, optional
         Type of fade done on the generated signal. By default, 5% of signal
         length (without the padding in the end) is faded at the beginning and
@@ -489,24 +491,27 @@ def oscillator(
         "Cutoff frequency must be between 0 and the nyquist frequency!"
     )
 
-    if uncorrelated:
-        phase_shift = _get_rng(rng).uniform(-np.pi, np.pi, (number_of_channels))[
-            None, ...
-        ]
-    else:
-        phase_shift = np.zeros(number_of_channels)[None, ...]
+    generator = _get_rng(rng)
+
+    def get_phase_shift() -> NDArray[np.float64]:
+        """Phase shift of the next harmonic for each channel."""
+        if uncorrelated:
+            return generator.uniform(-np.pi, np.pi, (1, number_of_channels))
+        return np.zeros((1, number_of_channels))
 
     # Get waveforms
     td = np.zeros((l_samples, number_of_channels))
     k = 1
     match mode:
         case WaveForm.Harmonic:
-            td = np.sin(2 * np.pi * frequency_hz / sampling_rate_hz * n + phase_shift)
+            td = np.sin(
+                2 * np.pi * frequency_hz / sampling_rate_hz * n + get_phase_shift()
+            )
         case WaveForm.Square:
             while (2 * k - 1) * frequency_hz < harmonic_cutoff_hz:
                 td += np.sin(
                     np.pi * 2 * (2 * k - 1) * frequency_hz / sampling_rate_hz * n
-                    + phase_shift
+                    + get_phase_shift()
                 ) / (2 * k - 1)
                 k += 1
             td *= 4 / np.pi
@@ -515,7 +520,7 @@ def oscillator(
                 td += (
                     np.sin(
                         np.pi * 2 * k * frequency_hz / sampling_rate_hz * n
-                        + phase_shift
+                        + get_phase_shift()
                     )
                     / k
                     * (-1) ** k
@@ -527,7 +532,7 @@ def oscillator(
                 td += (
                     np.sin(
                         np.pi * 2 * (2 * k - 1) * frequency_hz / sampling_rate_hz * n
-                        + phase_shift
+                        + get_phase_shift()
                     )
                     / (2 * k - 1) ** 2
                     * (-1) ** k

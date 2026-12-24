@@ -225,7 +225,8 @@ def _stft(
     padding : bool
         When `True`, the original signal is padded in the beginning and ending
         so that no energy is lost due to windowing when the COLA constraint is
-        met.
+        met. Otherwise, only complete frames are used: the samples after the
+        last one are left out.
     scaling : SpectrumScaling, optional
         Spectrum scaling.
 
@@ -276,8 +277,12 @@ def _stft(
     # Padding
     if padding:
         x = np.pad(x, ((overlap_samples, overlap_samples), (0, 0)))
+    else:
+        assert len(x) >= window_length_samples, (
+            "Without padding, the signal must be at least as long as the window"
+        )
     # Framed signal
-    time_x = _get_framed_signal(x, window_length_samples, step, True)
+    time_x = _get_framed_signal(x, window_length_samples, step, padding)
     # Detrend
     if detrend:
         time_x -= np.mean(time_x, axis=0)

@@ -826,12 +826,34 @@ def test_stft_of_a_stationary_sine():
             scaling=dsp.SpectrumScaling.AmplitudeSpectrum,
         )
         _, f, stft = s.get_spectrogram()
-        # The last frame goes beyond the end of the signal
         np.testing.assert_allclose(
-            np.abs(stft[np.argmin(np.abs(f - 1000)), :-1, 0]),
+            np.abs(stft[np.argmin(np.abs(f - 1000)), :, 0]),
             amplitude / np.sqrt(2),
             rtol=1e-6,
         )
+
+
+@pytest.mark.parametrize("length, frames", [(256, 1), (383, 1), (384, 2), (1000, 6)])
+def test_stft_without_padding_only_has_complete_frames(length, frames):
+    x = np.random.default_rng(5).normal(0, 0.1, length)
+    s = dsp.Signal(None, x, 8000).set_spectrogram_parameters(
+        window_length_samples=256, overlap_percent=50, padding=False, detrend=False
+    )
+    t, _, stft = s.get_spectrogram()
+    assert stft.shape[1] == len(t) == frames
+    y = dsp.transforms.istft(stft, original_signal=s).time_data[:, 0]
+    end = 128 * (frames - 1) + 256
+    # The first and the last hop have no overlap with a second frame
+    np.testing.assert_allclose(y[128 : end - 128], x[128 : end - 128], atol=1e-10)
+    assert np.all(y[end:] == 0.0)
+
+
+def test_stft_without_padding_needs_a_whole_window():
+    s = dsp.Signal(None, np.zeros(200), 8000).set_spectrogram_parameters(
+        window_length_samples=256, padding=False
+    )
+    with pytest.raises(AssertionError):
+        s.get_spectrogram()
 
 
 @pytest.mark.parametrize("length", [500, 501])

@@ -208,6 +208,12 @@ Bugfix
   window is applied. Before, a constant offset leaked into the next bins
 - Welch's method with an odd window length halved the last bin, which is not
   Nyquist
+- The spectrogram with `padding=False` only contains complete frames (breaking).
+  The last ones were filled up with zeros. Signals shorter than the window raise
+  an error
+- `generators.oscillator` with `uncorrelated=True` draws a phase for each harmonic
+  instead of one for all of them. The output for a given seed changes, except
+  for the harmonic waveform
 - `spectrum_parameters.smoothing` is also applied with Welch's method; it was
   ignored. The smoothing of plots was ignored for power scalings
 - `transforms.istft` failed or was wrong for overlaps that are no integer number
