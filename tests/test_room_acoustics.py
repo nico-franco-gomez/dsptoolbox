@@ -293,33 +293,85 @@ class TestRoomAcousticsModule:
         )
 
     @pytest.mark.parametrize("dimensions", [(9, 5, 2.5), (2.4, 3, 30)])
-    def test_generate_synthetic_rir_long_room(self, dimensions, monkeypatch):
-        # Images along the longest side arrive much later than the
-        # reverberation time: they must fit into the computed vector
-        from dsptoolbox.room_acoustics import _room_acoustics as backend
-
+    def test_generate_synthetic_rir_contains_all_images(self, dimensions):
+        # Against the sum over single images, with other walls in each band
+        fs, length = 16000, 800
         dimensions = np.array(dimensions, dtype=float)
+        source, receiver = 0.2 * dimensions, 0.7 * dimensions
         room = dsp.room_acoustics.ShoeboxRoom(dimensions, t60_s=0.2)
-        parameters = (
+        names = ["west", "south", "floor", "east", "north", "ceiling"]
+        absorption = {n: _rng.uniform(0.1, 0.9, 2) for n in names}
+        passed = dict(absorption)
+        room.add_detailed_absorption(passed)
+        assert passed.keys() == absorption.keys()  # it is not changed
+        expected = np.zeros((length, 2))
+        limit = int(np.ceil(length / fs * 343 / 2 / np.min(dimensions))) + 1
+        for order in np.ndindex(*3 * [2 * limit + 1]):
+            order = np.array(order) - limit
+            for u in np.ndindex(2, 2, 2):
+                u = np.array(u)
+                image = (1 - 2 * u) * source + 2 * order * dimensions
+                distance = np.linalg.norm(image - receiver)
+                sample = int(distance * fs / 343 + 0.5)
+                if sample >= length:
+                    continue
+                gain = 1 / (4 * np.pi * distance)
+                exponents = np.concatenate([np.abs(order - u), np.abs(order)])
+                for name, exponent in zip(names, exponents, strict=True):
+                    gain = gain * (1 - absorption[name]) ** (exponent / 2)
+                expected[sample] += gain
+        backend = dsp.room_acoustics._room_acoustics
+        rir = backend._generate_rir(
             dimensions,
-            room.absorption_coefficient,
-            0.2 * dimensions,
-            0.7 * dimensions,
-            room.t60_s,
+            room.detailed_absorption["absorption_matrix"],
+            source,
+            receiver,
+            length,
             None,
-            16000,
+            fs,
         )
-        rir = backend._generate_rir(*parameters)
-        monkeypatch.setattr(backend, "_generate_rir_numba_backend", None)
-        # Without numba, an index out of bounds raises an error
-        np.testing.assert_allclose(backend._generate_rir(*parameters), rir)
+        np.testing.assert_allclose(rir, expected, atol=1e-12)
 
-        direct = int(np.linalg.norm(0.5 * dimensions) / 343 * 16000 + 0.5)
-        assert np.flatnonzero(rir)[0] == direct
-        output = dsp.room_acoustics.generate_synthetic_rir(
-            room, 0.2 * dimensions, 0.7 * dimensions, 16000, 0.25
-        )
-        np.testing.assert_allclose(output.time_data[:, 0], rir[:4000])
+    def test_generate_synthetic_rir_detailed_absorption(self):
+        fs = 48000
+        walls = ["north", "south", "east", "west", "floor", "ceiling"]
+        positions = [1, 1.2, 1.2], [4.2, 2.9, 1.2]
+        room = dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], None, 0.3)
+        generate = dsp.room_acoustics.generate_synthetic_rir
+        plain = generate(room, *positions, fs, 0.5).time_data[:, 0]
+        # The same absorption everywhere: with one band and with seven
+        for alpha in (0.3, np.full(7, 0.3)):
+            room.add_detailed_absorption({w: alpha for w in walls})
+            rir = generate(room, *positions, fs, 0.5, use_detailed_absorption=True)
+            error = np.sum((rir.time_data[:, 0] - plain) ** 2) / np.sum(plain**2)
+            assert error < 1e-6
+
+        # Every band decays with its own absorption, over the whole length
+        alpha = np.array([0.08, 0.3, 0.3, 0.3])
+        room.add_detailed_absorption({w: alpha for w in walls})
+        rir = generate(room, *positions, fs, 1.5, use_detailed_absorption=True)
+        for f_hz, a in ((100, 0.08), (2000, 0.3)):
+            low = dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], None, a)
+            alone = generate(low, *positions, fs, 1.5)
+            sos = sig.butter(4, [f_hz * 0.8, f_hz * 1.25], "band", fs=fs, output="sos")
+            got, expected = (
+                sig.sosfiltfilt(sos, x.time_data[:, 0]) for x in (rir, alone)
+            )
+            late = slice(int(0.3 * fs), int(1.2 * fs))
+            np.testing.assert_allclose(
+                np.sum(got[late] ** 2), np.sum(expected[late] ** 2), rtol=0.05
+            )
+
+    def test_generate_synthetic_rir_adds_coincident_reflections(self):
+        # In the middle of the room, reflections of opposite walls coincide
+        dimensions = np.array([6.0, 4.0, 3.0])
+        room = dsp.room_acoustics.ShoeboxRoom(dimensions, None, 0.5)
+        rir = dsp.room_acoustics.generate_synthetic_rir(
+            room, [1, 2, 1.5], [5, 2, 1.5], 48000, 0.02
+        ).time_data[:, 0]
+        distance = np.hypot(4, 4)
+        single = np.sqrt(0.5) / (4 * np.pi * distance)
+        assert np.isclose(rir[int(distance * 48000 / 343 + 0.5)], 2 * single)
 
     def test_shoebox_room(self):
         r = dsp.room_acoustics.ShoeboxRoom([3, 4, 5], t60_s=0.6)
@@ -328,6 +380,7 @@ class TestRoomAcousticsModule:
         r.get_room_modes(3)
         assert r.check_if_in_room([1, 1, 1])
         assert not r.check_if_in_room([7, 7, 7])
+        assert not r.check_if_in_room([-1, 1, 1])
         f = np.linspace(50, 200, 100)
         r.get_analytical_transfer_function(
             [1, 1, 1], [2, 2, 2], freqs=f, max_mode_order=5
@@ -344,6 +397,10 @@ class TestRoomAcousticsModule:
         old_value = r.t60_s
         r.add_detailed_absorption(d)
         assert np.isclose(old_value, r.t60_s)
+        schroeder = r.schroeders_frequency
+        r.add_detailed_absorption({w: 0.5 for w in d})
+        assert np.isclose(r.t60_s, old_value * 0.97 / 0.5)
+        assert np.isclose(r.schroeders_frequency, schroeder * np.sqrt(0.97 / 0.5))
 
     def test_descriptors(self):
         dsp.room_acoustics.descriptors(

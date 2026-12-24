@@ -19,8 +19,8 @@ the accelerated paths::
 
     python -m pip install "dsptoolbox[use-numba]"
 
-It accelerates computationally intensive loops such as the direct DFT,
-complex spectral smoothing, and image-source room impulse response generation.
+It accelerates computationally intensive loops such as the direct DFT
+and complex spectral smoothing.
 Without it, these operations use NumPy/Python implementations, so Numba is
 not required at runtime.
 

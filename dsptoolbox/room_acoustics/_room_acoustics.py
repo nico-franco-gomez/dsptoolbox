@@ -188,70 +188,17 @@ def _complex_mode_identification(
     return s**2
 
 
-try:
-    import numba as nb
-
-    @nb.njit(parallel=True, cache=True, fastmath=False, nogil=True)
-    def _generate_rir_numba_backend(
-        reflection_vectors: NDArray[np.float64],
-        source_terms: NDArray[np.float64],
-        room_dim: NDArray[np.float64],
-        beta_1: NDArray[np.float64],
-        beta_2_powers: NDArray[np.float64],
-        sr: float,
-        partial_rir: NDArray[np.float64],
-        u_vectors: NDArray[np.int64],
-    ) -> None:
-        for reflection_index in nb.prange(reflection_vectors.shape[0]):
-            thread_index = nb.get_thread_id()
-            sample_indices: NDArray[np.int64] = np.empty(8, dtype=np.int64)
-            contributions: NDArray[np.float64] = np.empty(8, dtype=np.float64)
-            for image_index in range(8):
-                distance_squared = 0.0
-                for coordinate in range(3):
-                    delta = (
-                        source_terms[image_index, coordinate]
-                        + 2.0
-                        * reflection_vectors[reflection_index, coordinate]
-                        * room_dim[coordinate]
-                    )
-                    distance_squared += delta * delta
-                distance = np.sqrt(distance_squared)
-                sample_indices[image_index] = int(distance * sr / 343.0 + 0.5)
-                damping = beta_2_powers[reflection_index]
-                for coordinate in range(3):
-                    damping *= beta_1[coordinate] ** abs(
-                        reflection_vectors[reflection_index, coordinate]
-                        - u_vectors[image_index, coordinate]
-                    )
-                contributions[image_index] = damping / (4.0 * np.pi * distance)
-
-            for image_index in range(8):
-                is_last_duplicate = True
-                for later_image in range(image_index + 1, 8):
-                    if sample_indices[later_image] == sample_indices[image_index]:
-                        is_last_duplicate = False
-                        break
-                if is_last_duplicate:
-                    partial_rir[thread_index, sample_indices[image_index]] += (
-                        contributions[image_index]
-                    )
-
-except ModuleNotFoundError:
-    nb = None
-    _generate_rir_numba_backend = None
-
-
 def _generate_rir(
     room_dim: NDArray[np.float64],
     alpha: float | NDArray[np.float64],
     s_pos: NDArray[np.float64],
     r_pos: NDArray[np.float64],
-    rt: float,
+    length_samples: int,
     mo: int | None,
     sr: int,
 ) -> NDArray[np.float64]:
     """Generate RIR using image source model according to Brinkmann, et al.
+    All reflections that arrive within the length are regarded.
 
     Parameters
     ----------
@@ -259,23 +206,23 @@ def _generate_rir(
         Room dimensions in meters.
     alpha : float or NDArray[np.float64]
         Mean absorption coefficient of the room or array with the absorption
-        coefficient for each wall (length 6. Ordered as north, south, east,
-        west, floor, ceiling).
+        coefficients of the walls and shape (wall, band). The walls are
+        ordered as north, south, east, west, floor, ceiling.
     s_pos : NDArray[np.float64]
         Source position.
     r_pos : NDArray[np.float64]
         Receiver position.
-    rt : float
-        Desired reverberation time to achieve in RIR.
-    mo : int
-        Maximum order of reflections.
+    length_samples : int
+        Length of the RIR in samples.
+    mo : int, None
+        Maximum order of reflections in each direction. None: no limit.
     sr : int
         Sampling rate in Hz.
 
     Returns
     -------
     rir : NDArray[np.float64]
-        Time vector of the RIR.
+        Time vector of the RIR with shape (time sample, band).
 
     References
     ----------
@@ -283,105 +230,66 @@ def _generate_rir(
       the closed form image source model for source directivity.
 
     """
-    # Beta coefficient for all walls
-    beta = np.atleast_1d(np.sqrt(1 - alpha))
-    if len(beta) == 1:
-        beta_1 = np.ones(3) * beta
-        beta_2 = np.ones(3) * beta
-    elif len(beta) == 6:
-        beta_1 = np.array([beta[1], beta[3], beta[4]])  # South  # West  # Floor
-        beta_2 = np.array([beta[0], beta[2], beta[5]])  # North  # East  # Ceiling
-    else:
-        raise ValueError("Wrong length for absorption coefficients")
+    alpha = np.asarray(alpha, dtype=np.float64)
+    if alpha.ndim == 0:
+        alpha = np.full((6, 1), alpha)
+    assert alpha.ndim == 2 and alpha.shape[0] == 6, (
+        "Wrong shape for absorption coefficients"
+    )
+    north, south, east, west, floor, ceiling = np.sqrt(1 - alpha)
 
     # Speed of sound
     c = 343
-    # Estimated maximum order for computation based on reverberation time
-    t_max = rt * 1.1
-    l_max = c * t_max / 2 / room_dim
-    limit = int(np.ceil(np.sqrt(l_max @ l_max)))
-    if mo is not None:
-        limit = min(limit, mo)
+    # Farthest image that is still rounded to a sample of the RIR
+    radius = (length_samples - 0.5) * c / sr
 
-    # Vectorized computation of nested sums U (Eq. 2)
-    u_vectors = np.array(
-        [
-            [0, 0, 0],
-            [0, 0, 1],
-            [0, 1, 0],
-            [1, 0, 0],
-            [0, 1, 1],
-            [1, 0, 1],
-            [1, 1, 0],
-            [1, 1, 1],
-        ]
-    )
+    # The images form a grid (Eq. 2): their coordinates relative to the
+    # receiver and the reflections at the two walls of each direction are
+    # independent of the other directions.
+    coordinates, gains = [], []
+    for length, source, receiver, beta_1, beta_2 in zip(
+        room_dim,
+        s_pos,
+        r_pos,
+        (west, south, floor),
+        (east, north, ceiling),
+        strict=True,
+    ):
+        limit = int(np.ceil(radius / (2 * length))) + 1
+        if mo is not None:
+            limit = min(limit, mo)
+        order = np.arange(-limit, limit + 1)[:, None]
+        u = np.array([0, 1])
+        x = ((1 - 2 * u) * source - receiver + 2 * order * length).ravel()
+        gain = (
+            beta_1[:, None, None] ** np.abs(order - u)
+            * beta_2[:, None, None] ** np.abs(order)
+        ).reshape(len(beta_1), -1)
+        near = np.abs(x) < radius
+        coordinates.append(x[near])
+        gains.append(gain[:, near])
 
-    # Precompute terms that do not depend on the reflection cell. Processing
-    # the cells in batches keeps the temporary distance arrays bounded.
-    source_terms = (1 - 2 * u_vectors) * s_pos - r_pos
+    # All combinations of two directions, sorted by their distance
+    (x, y, z), (gain_x, gain_y, gain_z) = coordinates, gains
+    yz = (y[:, None] ** 2 + z**2).ravel()
+    order_yz = np.argsort(yz)
+    yz = yz[order_yz]
+    gain_yz = (gain_y[:, :, None] * gain_z[:, None, :]).reshape(len(gain_y), -1)
+    gain_yz = gain_yz[:, order_yz]
 
-    # The order is the same in all directions, so the images along the longest
-    # side can arrive long after `t_max`: the vector must reach to the farthest
-    # one. (The numba backend does not check its bounds)
-    max_distance = np.linalg.norm(
-        np.max(np.abs(source_terms), axis=0) + 2 * limit * room_dim
-    )
-    rir_vec = np.zeros(int(max_distance * sr / c + 0.5) + 1)
-
-    reflection_vectors = np.stack(
-        np.meshgrid(
-            np.arange(-limit, limit + 1),
-            np.arange(-limit, limit + 1),
-            np.arange(-limit, limit + 1),
-            indexing="ij",
-        ),
-        axis=-1,
-    ).reshape(-1, 3)
-    beta_2_powers = np.prod(beta_2 ** np.abs(reflection_vectors), axis=1)
-
-    if _generate_rir_numba_backend is not None:
-        partial_rir = np.zeros((nb.get_num_threads(), len(rir_vec)), dtype=np.float64)
-        _generate_rir_numba_backend(
-            reflection_vectors.astype(np.float64),
-            source_terms,
-            room_dim,
-            beta_1,
-            beta_2_powers,
-            float(sr),
-            partial_rir,
-            u_vectors,
-        )
-        return np.sum(partial_rir, axis=0)
-
-    batch_size = 8192
-    # Core computation (Eq. 1)
-    for start in range(0, len(reflection_vectors), batch_size):
-        stop = start + batch_size
-        lvec = reflection_vectors[start:stop]
-        distances = np.sqrt(
-            np.sum(
-                (source_terms[None, :, :] + 2 * lvec[:, None, :] * room_dim) ** 2,
-                axis=-1,
-            )
-        )
-        sample_indices = (distances * sr / c + 0.5).astype(int)
-        damping = np.prod(
-            beta_1 ** np.abs(lvec[:, None, :] - u_vectors[None, :, :]),
-            axis=-1,
-        )
-        damping *= beta_2_powers[start:stop, None]
-        keep = np.ones(sample_indices.shape, dtype=bool)
-        for image_index in range(1, sample_indices.shape[1]):
-            keep[:, :image_index] &= (
-                sample_indices[:, :image_index] != sample_indices[:, image_index, None]
-            )
-        np.add.at(
-            rir_vec,
-            sample_indices[keep],
-            (damping / (4 * np.pi * distances))[keep],
-        )
-    return rir_vec
+    # Core computation (Eq. 1) for the images inside the radius. Several can
+    # arrive in the same sample
+    rir = np.zeros((length_samples, alpha.shape[1]))
+    for x_image, gain_image in zip(x, gain_x.T, strict=True):
+        n = np.searchsorted(yz, radius**2 - x_image**2)
+        distance = np.sqrt(x_image**2 + yz[:n])
+        samples = (distance * sr / c + 0.5).astype(np.int64)
+        spreading = 1 / (4 * np.pi * distance)
+        for band, gain in enumerate(gain_image):
+            rir[:, band] += np.bincount(
+                samples, gain * gain_yz[band, :n] * spreading, length_samples
+            )[:length_samples]
+    return rir
 
 
 class Room:
@@ -442,7 +350,10 @@ class Room:
             self.t60_s = t60_s
             self.absorption_coefficient = absorption_coefficient
 
-        # Derived values
+        self._update_derived_values()
+
+    def _update_derived_values(self) -> None:
+        """Parameters that follow from the volume and the reverberation time."""
         self.schroeders_frequency = 2000 * np.sqrt(self.t60_s / self.volume)
 
         # Critical distance
@@ -561,7 +472,7 @@ class ShoeboxRoom(Room):
 
         """
         coordinates_m = np.squeeze(coordinates_m)
-        return bool(np.all(coordinates_m <= self.dimensions_m))
+        return bool(np.all((coordinates_m >= 0) & (coordinates_m <= self.dimensions_m)))
 
     def get_mixing_time(
         self,
@@ -796,11 +707,13 @@ class ShoeboxRoom(Room):
     def add_detailed_absorption(self, detailed_absorption: dict) -> None:
         """This method allows for the room to take in a more complex
         description of the absorption in each wall. This updates the
-        attributes `t60_s` and `absorption_coefficient`.
+        attributes `t60_s`, `absorption_coefficient`, `schroeders_frequency`
+        and `critical_distance_m`.
 
         The dictionary `detailed_absorption` must have keys `'north'`,
         `'south'`, `'east'`, `'west'`, `'floor'`, `'ceiling'`. These represent
-        the six walls of the room (south, west and floor start at origin).
+        the six walls of the room (south, west and floor start at origin; west
+        and east are perpendicular to x, south and north to y).
         For each key, absorption coefficients for up to 8 octave bands
         (with center frequencies 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
         must be passed as an array. The total number of bands is derived from
@@ -835,6 +748,9 @@ class ShoeboxRoom(Room):
         an information string about all other keys.
 
         """
+        # The passed dictionary stays as it is
+        detailed_absorption = dict(detailed_absorption)
+
         # Assertions of input
         assert len(detailed_absorption) == 6, (
             "The detailed absorption dictionary must have 6 entries (for "
@@ -944,6 +860,7 @@ index_wall_dictionary.
         self.absorption_coefficient = np.sum(acpf * weights)
         # Get new T60
         self.t60_s = 0.161 * self.volume / (self.absorption_coefficient * self.area)
+        self._update_derived_values()
 
 
 def _add_reverberant_tail_noise(

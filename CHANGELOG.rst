@@ -69,6 +69,22 @@ Added
 
 Bugfix
 ~~~~~~
+- `room_acoustics.generate_synthetic_rir`:
+
+  - the coefficients of the detailed absorption for north and south were used for
+    the walls perpendicular to x, and those for east and west for the ones
+    perpendicular to y. They are now used as in `add_detailed_absorption`
+  - with detailed absorption, every band ended with the mean reverberation time,
+    so that long decays of single bands were cut off. All reflections
+    within the total length are now regarded, with and without detailed absorption
+  - reflections that arrive in the same sample are added. Before, some of them
+    were lost
+  - the noise tail also works with detailed absorption, with the reverberation
+    time of each band, as well as a single band for all walls
+
+- `ShoeboxRoom.add_detailed_absorption` does not change the passed dictionary, and
+  updates `schroeders_frequency` and `critical_distance_m`. `check_if_in_room`
+  rejects negative coordinates
 - ``import dsptoolbox`` no longer loads matplotlib and seaborn: they are only
   loaded with the first plot. This saves the import time, above all on a new
   computer, where matplotlib first looks for all fonts. The default plotting
@@ -155,6 +171,11 @@ Bugfix
 
 Misc
 ~~~~
+- `room_acoustics.generate_synthetic_rir` is much faster: from 3.6 s to 16 ms
+  for one second in a room of 76 m³ with a reverberation time of 1 s, and from
+  37 s to 0.11 s with seven bands of detailed absorption (without numba). The
+  image sources are combined from the three directions, and those that arrive
+  after the end are left out. Numba is no longer used
 - `filterbanks.arma` documents the poor conditioning of polynomial coefficients
   for clustered (e.g., low-frequency) poles at high orders
 - `room_acoustics.reverb_time` with `ReverbTime.Adaptive` is about twice as

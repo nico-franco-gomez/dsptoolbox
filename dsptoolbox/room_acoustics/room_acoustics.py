@@ -4,11 +4,10 @@ High-level methods for room acoustics functions
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.signal import convolve, oaconvolve
+from scipy.signal import butter, convolve, oaconvolve, sosfiltfilt
 
 from ..classes import Filter, ImpulseResponse, MultiBandSignal, Signal
-from ..filterbanks import fractional_octave_bands, linkwitz_riley_crossovers
-from ..helpers.other import _pad_trim
+from ..filterbanks import fractional_octave_bands
 from ..helpers.rng import RngLike, _get_rng
 from ..standard.enums import (
     FilterBankMode,
@@ -261,14 +260,13 @@ def generate_synthetic_rir(
         a realistic audio representation of the RIR. Default: `True`.
     use_detailed_absorption : bool, optional
         When `True`, The detailed absorption data of the room is used to
-        generate the impulse response. This allows a more realistic RIR but at
-        the expense of a much higher computational cost. Default: `False`.
+        generate the impulse response: every octave band is computed with the
+        absorption of each wall, and the bands are joined with zero-phase
+        crossovers. Default: `False`.
     max_order : int, optional
-        This gives the option to limit the order of reflections computed for
-        the method. This is specially useful when detailed absorption is used
-        and the room has a long reverberation time, since this kind of setting
-        will take a specially long time to run. Pass `None` to use an automatic
-        estimation for the maximum order. Default: `None`.
+        Limit for the order of the reflections in each direction. Pass `None`
+        to regard all reflections that arrive within the total length.
+        Default: `None`.
     rng : numpy.random.Generator, int, None, optional
         Random number generator or seed for the noise of
         `add_noise_reverberant_tail=True`, so that the output can be
@@ -288,10 +286,8 @@ def generate_synthetic_rir(
 
     Notes
     -----
-    Depending on the computer and the given reverberation time, this function
-    can take a relatively long runtime. If a faster or more flexible
-    implementation is needed, please refer to the pyroomacoustics package
-    (see references).
+    The number of reflections, and with it the runtime, grows with the third
+    power of the total length and is inversely proportional to the volume.
 
     """
     assert sampling_rate_hz is not None, "Sampling rate can not be None"
@@ -304,70 +300,54 @@ def generate_synthetic_rir(
     assert room.check_if_in_room(receiver_position), (
         "Receiver is not located inside the room"
     )
+    assert not np.allclose(source_position, receiver_position), (
+        "Source and receiver must be at different positions"
+    )
 
     total_length_samples = int(total_length_seconds * sampling_rate_hz)
 
-    if not use_detailed_absorption:
-        # ====== Frequency independent
-        rir = _generate_rir(
-            room_dim=room.dimensions_m,
-            alpha=room.absorption_coefficient,
-            s_pos=source_position,
-            r_pos=receiver_position,
-            rt=room.t60_s,
-            mo=max_order,
-            sr=sampling_rate_hz,
-        )
-        rir = _pad_trim(rir, total_length_samples)
-        # Prune possible nan values
-        np.nan_to_num(rir, copy=False, nan=0)
-    else:
-        # ====== Frequency dependent
+    if use_detailed_absorption:
         assert hasattr(room, "detailed_absorption"), (
             "Given room has no detailed absorption dictionary"
         )
-        # Create filter bank
-        freqs = room.detailed_absorption["center_frequencies"][:-1] * np.sqrt(2)
-        fb = linkwitz_riley_crossovers(
-            crossover_frequencies_hz=freqs,
-            order=12,
-            sampling_rate_hz=sampling_rate_hz,
-        )
+        alpha = room.detailed_absorption["absorption_matrix"]
+        t60_s = room.detailed_absorption["t60_s_per_frequency"]
+    else:
+        alpha = room.absorption_coefficient
+        t60_s = np.array([room.t60_s])
 
-        # Accumulator
-        rir = np.zeros(total_length_samples)
-
-        for ind in range(fb.number_of_bands):
-            alphas = room.detailed_absorption["absorption_matrix"][:, ind]
-            rir_band = _generate_rir(
-                room_dim=room.dimensions_m,
-                alpha=alphas,
-                s_pos=source_position,
-                r_pos=receiver_position,
-                rt=room.t60_s,
-                mo=max_order,
-                sr=sampling_rate_hz,
-            )
-            rir_band = _pad_trim(rir_band, total_length_samples)
-            # Prune possible nan values
-            np.nan_to_num(rir_band, copy=False, nan=0)
-            rir0 = ImpulseResponse(None, rir_band, sampling_rate_hz)
-            rir_multi = fb.filter_signal(rir0, zero_phase=True)
-            rir += rir_multi.bands[ind].time_data[:, 0]
+    bands = _generate_rir(
+        room_dim=room.dimensions_m,
+        alpha=alpha,
+        s_pos=source_position,
+        r_pos=receiver_position,
+        length_samples=total_length_samples,
+        mo=max_order,
+        sr=sampling_rate_hz,
+    )
 
     # Add decaying noise as reverberant tail
     if add_noise_reverberant_tail:
-        if not hasattr(room, "mixing_time_s"):
+        if getattr(room, "mixing_time_s", None) is None:
             room.get_mixing_time(True, n_reflections=1000)
-        if room.mixing_time_s is None:
-            room.get_mixing_time(True, n_reflections=1000)
-        rir = _add_reverberant_tail_noise(
-            rir,
-            room.mixing_time_s,
-            room.t60_s,
-            sr=sampling_rate_hz,
-            rng=_get_rng(rng),
+        generator = _get_rng(rng)
+        for band, t60_band in zip(bands.T, t60_s, strict=True):
+            _add_reverberant_tail_noise(
+                band, room.mixing_time_s, t60_band, sr=sampling_rate_hz, rng=generator
+            )
+
+    # Join the bands with zero-phase Linkwitz-Riley crossovers (a Butterworth
+    # filter forwards and backwards), from the highest band downwards. The
+    # high-pass of such a crossover is what the low-pass leaves
+    rir = bands[:, -1]
+    if bands.shape[1] > 1:
+        crossovers_hz = room.detailed_absorption["center_frequencies"][:-1] * 2**0.5
+        assert crossovers_hz[-1] < sampling_rate_hz / 2, (
+            "The sampling rate is too low for the bands of the detailed absorption"
         )
+        for ind in reversed(range(len(crossovers_hz))):
+            low = butter(6, crossovers_hz[ind], fs=sampling_rate_hz, output="sos")
+            rir = rir + sosfiltfilt(low, bands[:, ind] - rir)
 
     rir_output = ImpulseResponse(None, rir, sampling_rate_hz)
 
