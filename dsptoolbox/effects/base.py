@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..classes import MultiBandSignal, Signal
-from ..helpers.gain_and_level import _rms
+from ..helpers.gain_and_level import _inverse_level, _rms
 
 
 class AudioEffect(ABC):
@@ -98,7 +98,7 @@ class AudioEffect(ABC):
                 stacklevel=2,
             )
             return inp
-        return inp * (peak_values / np.max(np.abs(inp), axis=0))
+        return inp * peak_values * _inverse_level(np.max(np.abs(inp), axis=0))
 
     @staticmethod
     def _restore_rms_values(
@@ -112,4 +112,4 @@ class AudioEffect(ABC):
                 stacklevel=2,
             )
             return inp
-        return inp * (rms_values / _rms(inp))
+        return inp * rms_values * _inverse_level(_rms(inp))

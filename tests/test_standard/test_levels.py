@@ -413,3 +413,11 @@ class TestNormalizeChannels:
         common = signal.normalize(-6.0).time_data
         assert np.max(np.abs(common)) == pytest.approx(target)
         np.testing.assert_allclose(common / self.x, common[0, 0] / self.x[0, 0])
+
+    @pytest.mark.parametrize("peak", [True, False])
+    @pytest.mark.parametrize("each_channel", [True, False])
+    def test_silence_stays_silent(self, peak, each_channel):
+        for x in (np.zeros((100, 2)), self.x * np.array([1.0, 0.0])):
+            y = dsp.Signal(None, x, 8000).normalize(-3.0, peak, each_channel)
+            assert np.all(np.isfinite(y.time_data))
+            np.testing.assert_array_equal(y.time_data[:, 1], 0.0)

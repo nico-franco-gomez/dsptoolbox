@@ -290,7 +290,6 @@ class SpectralSubtractor(AudioEffect):
             )
         else:
             self.window_length = (len(self.spectrum_to_subtract) - 1) * 2
-        self.window = get_window(self.window_type.to_scipy_format(), self.window_length)
         self.window = np.clip(
             get_window(self.window_type.to_scipy_format(), self.window_length),
             a_min=1e-6,
@@ -344,12 +343,13 @@ class SpectralSubtractor(AudioEffect):
                     window_length_samples=len(self.window),
                     overlap_percent=self.overlap * 100,
                     window_type=self.window_type,
+                    detrend=False,
                     scaling=SpectrumScaling.FFTBackward,
                 )
-                _, noise_psd = noise["noise"].get_spectrum()
+                # Squared magnitude of the FFT without scaling
+                noise_psd = noise["noise"].get_spectrum()[1] ** 2
             else:
-                noise_psd = self.spectrum_to_subtract.copy()
-            # It is already raised to the power of 2!
+                noise_psd = self.spectrum_to_subtract
             noise_psd = np.abs(noise_psd).squeeze() ** (self.subtraction_exponent / 2)
             for i in range(td_spec.shape[1]):
                 temp = np.clip(

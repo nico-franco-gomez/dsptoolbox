@@ -191,7 +191,7 @@ def _square_oscillator(
         waveform = np.sign(x)
     else:
         smooth *= 0.25 / 10  # Adapt to some useful range
-        waveform = np.arctan(x / smooth)
+        waveform = np.arctan(x / smooth) / np.arctan(1 / smooth)
     return waveform
 
 
@@ -273,6 +273,7 @@ def get_frequency_from_musical_rhythm(note: str, bpm: float) -> float:
         float,
         int,
     ), "Wrong data types for note duration and bpm"
+    # Duration relative to a quarter note, which is one beat
     factor = 0.0
     if "quarter" in note:
         factor = 1
@@ -288,13 +289,13 @@ def get_frequency_from_musical_rhythm(note: str, bpm: float) -> float:
         factor = 1 / 8
     if "quintuplet" in note:
         factor = 1 / 5
-    if "3" in note:
+    if "3" in note.replace("32th", ""):
         factor *= 2 / 3
     if "dotted" in note:
         factor *= 1.5
     if factor == 0:
         raise ValueError("No valid note description was passed")
-    return 60 / bpm / factor
+    return bpm / 60 / factor
 
 
 def get_time_period_from_musical_rhythm(note: str, bpm: float) -> float:

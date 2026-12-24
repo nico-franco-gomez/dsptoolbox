@@ -571,22 +571,22 @@ class SignalProcessing(MultichannelData):
         detected_sig = signal.copy()
         noise = signal.copy()
 
-        try:
+        if np.any(signal_indices):
             detected_sig.time_data = signal.time_data[signal_indices, 0]
-        except ValueError as e:
+        else:
             warn(
                 "No detected activity, threshold might be too high. Detected "
-                + f"signal will be a vector filled with zeroes ({e})",
+                + "signal will be a vector filled with zeroes",
                 stacklevel=2,
             )
             detected_sig.time_data = np.zeros(500)
 
-        try:
+        if np.any(noise_indices):
             noise.time_data = signal.time_data[noise_indices, 0]
-        except ValueError as e:
+        else:
             warn(
                 "No detected noise, threshold might be too low. Noise will be "
-                + f"a vector filled with zeroes ({e})",
+                + "a vector filled with zeroes",
                 stacklevel=2,
             )
             noise.time_data = np.zeros(500)

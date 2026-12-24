@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..classes import Signal
+from ..helpers.gain_and_level import _inverse_level
 from .base import AudioEffect
 from .enums import DistortionType
 
@@ -18,8 +19,7 @@ def _arctan_distortion(
     """Applies arctan distortion."""
     offset_linear = 10 ** (offset_db / 20)
     distortion_level_linear = 10 ** (distortion_level_db / 20)
-    peak_level = np.max(np.abs(inp), axis=0)
-    normalized = inp / peak_level
+    normalized = inp * _inverse_level(np.max(np.abs(inp), axis=0))
     return np.arctan(normalized * distortion_level_linear + offset_linear) * (2 / np.pi)
 
 
@@ -29,8 +29,7 @@ def _hard_clip_distortion(
     """Applies hard clipping distortion."""
     offset_linear = 10 ** (offset_db / 20)
     distortion_level_linear = 10 ** (distortion_level_db / 20)
-    peak_level = np.max(np.abs(inp), axis=0)
-    normalized = inp / peak_level
+    normalized = inp * _inverse_level(np.max(np.abs(inp), axis=0))
     return np.clip(
         normalized * distortion_level_linear + offset_linear, a_min=-1, a_max=1
     )
@@ -42,8 +41,7 @@ def _soft_clip_distortion(
     """Applies non-linear cubic distortion."""
     offset_linear = 10 ** (offset_db / 20)
     distortion_level_linear = 10 ** (distortion_level_db / 20)
-    peak_level = np.max(np.abs(inp), axis=0)
-    normalized = inp / peak_level * (2 / 3)
+    normalized = inp * _inverse_level(np.max(np.abs(inp), axis=0)) * (2 / 3)
     normalized += offset_linear
     normalized *= distortion_level_linear
     normalized = normalized - normalized**3 / 3
@@ -250,13 +248,14 @@ class Distortion(AudioEffect):
         for i in range(len(self.__distortion_funcs)):
             if self.mix[i] == 0.0:
                 continue
-            new_td += self._restore_peak_values(
+            # Mix at the same peak level, whatever the distortion does to it
+            new_td += self.mix[i] * self._restore_peak_values(
                 self.__distortion_funcs[i](
                     td, self.distortion_levels[i], self.offset_db[i]
-                )
-                * self.mix[i],
+                ),
                 peak_values,
             )
+        new_td = self._restore_peak_values(new_td, peak_values)
 
         new_td = self._add_gain_in_db(new_td, self.post_gain_db)
 

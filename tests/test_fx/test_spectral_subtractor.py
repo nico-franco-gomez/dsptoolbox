@@ -162,3 +162,33 @@ class TestEffectsModule:
 
         specSub.clear_spectrum_to_subtract()
         assert specSub.spectrum_to_subtract is None
+
+
+def _static_subtractor():
+    effect = dsp.effects.SpectralSubtractor(
+        adaptive_mode=False, threshold_rms_dbfs=-20.0, block_length_s=0.032
+    )
+    effect.set_advanced_parameters(subtraction_factor=1, subtraction_exponent=2)
+    return effect
+
+
+def test_static_mode_does_not_depend_on_the_level():
+    rng = np.random.default_rng(0)
+    x = 0.01 * rng.normal(0, 1, 16000)
+    x[8000:] += 0.5 * np.sin(2 * np.pi * 1000 * np.arange(8000) / 8000)
+    results = [
+        _static_subtractor().apply(dsp.Signal(None, gain * x, 8000)).time_data / gain
+        for gain in (1e-3, 1.0)
+    ]
+    np.testing.assert_allclose(results[0], results[1], atol=1e-9)
+    # The noise of the pause is reduced, the sine remains
+    pause, sine = results[1][1000:7000], results[1][9000:15000]
+    assert np.std(pause) < 0.75 * 0.01
+    assert np.std(sine) == pytest.approx(0.5 / np.sqrt(2), rel=0.05)
+
+
+def test_static_mode_without_a_pause_changes_nothing():
+    """Only the first sample is below the threshold of the detector."""
+    x = 0.5 * (-1.0) ** np.arange(8000)
+    y = _static_subtractor().apply(dsp.Signal(None, x, 8000)).time_data
+    np.testing.assert_allclose(y[:, 0], x, atol=1e-6)

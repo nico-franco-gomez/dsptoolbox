@@ -248,6 +248,23 @@ Bugfix
 - `GammaToneFilterBank.reconstruct` returned only `NaN`
 - Crossovers with `activate_zi=True` and `downsample=True` failed the first time
   and then ignored the states
+- `effects.Compressor`: attack and release times were swapped, and the downward
+  soft knee amplified instead of attenuating. The level is now taken from the
+  level detector, which was computed without being used, so that the gain no
+  longer follows the waveform. The results change
+- `effects.get_frequency_from_musical_rhythm` and
+  `effects.get_time_period_from_musical_rhythm` were only right for 60 bpm: a
+  faster tempo gave a lower frequency. `'32th'` was taken as a triplet
+- Effects and `Signal.normalize` returned `NaN` (or raised an error) for
+  channels without signal. They stay silent now
+- `mix_percent` of `effects.Distortion` had no effect on hard distortions, since
+  each part was scaled to the full peak level after mixing
+- The static mode of `effects.SpectralSubtractor` used the magnitude of the noise
+  as its power, so that the result depended on the level of the signal
+- `effects.LFO` with a smoothed square wave has an amplitude of 1 (before, up
+  to 1.55)
+- `Signal` accepts a single sample. `Signal.activity_detector` failed when the
+  noise was only one sample long or empty
 
 Misc
 ~~~~

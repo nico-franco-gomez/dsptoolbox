@@ -12,7 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..classes import Signal
-from ..helpers.gain_and_level import _rms
+from ..helpers.gain_and_level import _inverse_level, _rms
 from ..helpers.smoothing import _get_smoothing_factor_ema
 from ..plots import general_plot
 from ..tools import from_db
@@ -46,9 +46,9 @@ def _compressor(
     knee_factor_db : float
         Knee width in dB.
     attack_samples : int
-        Time of attack in samples.
+        Time in samples to reduce the gain when the level rises.
     release_samples : int
-        Time of release in samples.
+        Time in samples to raise the gain when the level falls.
     mix_compressed : float
         Amount of compressed signal in the output. Must be between 0 and 1
         where 1 means there is only compressed signal in the output.
@@ -75,7 +75,6 @@ def _compressor(
         threshold_db, ratio, knee_factor_db, downward_compression
     )
 
-    # RMS detector
     attack_coeff = _get_smoothing_factor_ema(attack_samples, 1)
     release_coeff = _get_smoothing_factor_ema(release_samples, 1)
 
@@ -83,31 +82,27 @@ def _compressor(
 
     # Iterate process over channels
     for n in range(x_.shape[1]):
-        momentary_rms = 0
-        momentary_gain = 1
-        for i in np.arange(len(x)):
-            # RMS Detection - if peaks, directly take rms
-            samp = x[i, n] ** 2
-            if samp > momentary_rms:
-                coeff = 1.0
-            else:
-                coeff = 0.01
-            momentary_rms = coeff * samp + (1 - coeff) * momentary_rms
+        # Level detection: it follows peaks directly and decays slowly, so that
+        # the gain does not follow the waveform itself
+        power = x_[:, n] ** 2
+        for i in range(1, len(power)):
+            if power[i] < power[i - 1]:
+                power[i] = 0.01 * power[i] + 0.99 * power[i - 1]
 
-            # Amount of required compression
-            samp_db = 10 * np.log10(max(samp, min_value_power))
-            samp_db_comp = compression_func(samp_db)
-            gain_factor = 10 ** ((samp_db_comp - samp_db) / 20)
+        # Amount of required compression
+        level_db = 10 * np.log10(np.maximum(power, min_value_power))
+        target_gain = 10 ** ((compression_func(level_db) - level_db) / 20)
 
-            # Gain depending on attack and release
-            if gain_factor > momentary_gain:
-                coeff = attack_coeff
-            else:
-                coeff = release_coeff
-            momentary_gain = coeff * gain_factor + (1 - coeff) * momentary_gain
+        # Gain depending on attack and release, starting without compression
+        gain = np.empty_like(target_gain)
+        momentary_gain = 1.0
+        for i in range(len(gain)):
+            coeff = attack_coeff if target_gain[i] < momentary_gain else release_coeff
+            momentary_gain += coeff * (target_gain[i] - momentary_gain)
+            gain[i] = momentary_gain
 
-            # Apply gain, mixed with the dry (uncompressed) signal
-            x_[i, n] = x[i, n] * (1 - mix_compressed + mix_compressed * momentary_gain)
+        # Apply gain, mixed with the dry (uncompressed) signal
+        x_[:, n] *= 1 - mix_compressed + mix_compressed * gain
 
     if single_channel:
         x_ = x_.squeeze()
@@ -119,7 +114,7 @@ def _get_knee_func(
     ratio: float,
     knee_factor_db: float,
     downward_compression: bool,
-) -> Callable[[NDArray[np.float64] | float], NDArray[np.float64] | float]:
+) -> Callable[[NDArray[np.float64]], NDArray[np.float64]]:
     """This function returns a callable that acts as the compression function
     in logarithmic space.
 
@@ -132,57 +127,35 @@ def _get_knee_func(
 
     if downward_compression:
 
-        def compress_in_db(
-            x: NDArray[np.float64] | float,
-        ) -> NDArray[np.float64] | float:
-            if not isinstance(x, np.ndarray):
-                if x - T < -W / 2:
-                    return x
-                elif np.abs(x - T) <= W / 2:
-                    return x - (1 / R - 1) * (x - T - W / 2) ** 2 / 2 / W
-                elif x - T > W / 2:
-                    return T + (x - T) / R
-
+        def compress_in_db(x: NDArray[np.float64]) -> NDArray[np.float64]:
             y = np.zeros_like(x)
-            assert isinstance(x, np.ndarray)
-            first_section = x - T < -W / 2
+            first_section = x - T <= -W / 2
             y[first_section] = x[first_section]
 
-            second_section = np.abs(x - T) <= W / 2
+            second_section = np.abs(x - T) < W / 2
             y[second_section] = (
                 x[second_section]
                 + (1 / R - 1) * (x[second_section] - T + W / 2) ** 2 / 2 / W
             )
 
-            third_section = x - T > W / 2
+            third_section = x - T >= W / 2
             y[third_section] = T + (x[third_section] - T) / R
             return y
 
     else:
 
-        def compress_in_db(
-            x: NDArray[np.float64] | float,
-        ) -> NDArray[np.float64] | float:
-            if not isinstance(x, np.ndarray):
-                if x - T < -W / 2:
-                    return T + (x - T) / R
-                elif np.abs(x - T) <= W / 2:
-                    return x - (1 / R - 1) * (x - T - W / 2) ** 2 / 2 / W
-                elif x - T > W / 2:
-                    return x
-
+        def compress_in_db(x: NDArray[np.float64]) -> NDArray[np.float64]:
             y = np.zeros_like(x)
-            assert isinstance(x, np.ndarray)
-            first_section = x - T < -W / 2
+            first_section = x - T <= -W / 2
             y[first_section] = T + (x[first_section] - T) / R
 
-            second_section = np.abs(x - T) <= W / 2
+            second_section = np.abs(x - T) < W / 2
             y[second_section] = (
                 x[second_section]
                 - (1 / R - 1) * (x[second_section] - T - W / 2) ** 2 / 2 / W
             )
 
-            third_section = x - T > W / 2
+            third_section = x - T >= W / 2
             y[third_section] = x[third_section]
             return y
 
@@ -279,9 +252,11 @@ class Compressor(AudioEffect):
         threshold_dbfs : float, optional
             Threshold in dB above which compression is triggered. Default: -10.
         attack_time_ms : float, optional
-            Attack time in milliseconds. Default: 0.5.
+            Attack time in milliseconds: how fast the gain is reduced when the
+            level rises. Default: 0.5.
         release_time_ms : float, optional
-            Release time in milliseconds. Default: 20.
+            Release time in milliseconds: how fast the gain is raised when the
+            level falls. Default: 20.
         ratio : float, optional
             Compression ratio. When setting the compression to a value larger
             than 10, the compressor will start acting as a limiter. Values
@@ -492,7 +467,7 @@ class Compressor(AudioEffect):
 
         # If normalize or absolute
         if self.relative_to_peak_level:
-            td = td / peak_values
+            td = td * _inverse_level(peak_values)
 
         attack_time_samples = int(self.attack_time_ms * 1e-3 * fs_hz)
         release_time_samples = int(self.release_time_ms * 1e-3 * fs_hz)

@@ -627,3 +627,8 @@ def test_spectrogram_without_cache_follows_the_parameters():
     s = s.set_spectrogram_parameters(window_length_samples=256)
     for _ in range(2):
         assert s.get_spectrogram()[2].shape[0] == 129
+
+
+def test_signal_of_one_sample():
+    s = dsp.Signal(None, np.array([0.5]), 8000)
+    assert s.time_data.shape == (1, 1)

@@ -144,3 +144,17 @@ class TestEffectsModule:
                 ],
                 mix_percent=[30, 30],
             )
+
+
+def test_mix_with_the_clean_signal():
+    """Both parts are mixed with the peak level of the input."""
+    x = 0.5 * np.sin(2 * np.pi * np.arange(4800) / 48)
+    effect = dsp.effects.Distortion(20)
+    clipped = 0.5 * np.clip(10 * 2 * x, -1, 1)
+    for percent in (1, 40, 100):
+        effect.set_advanced_parameters(
+            dsp.effects.DistortionType.HardClip, mix_percent=percent
+        )
+        y = effect.apply(dsp.Signal(None, x, 48000)).time_data[:, 0]
+        mix = percent / 100
+        np.testing.assert_allclose(y, mix * clipped + (1 - mix) * x, atol=1e-12)

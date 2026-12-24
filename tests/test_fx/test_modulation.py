@@ -194,3 +194,10 @@ def test_tremolo_with_an_array_as_modulator():
     np.testing.assert_allclose(gain[:, 0], gain[:, 1])
     # A ramp of the modulator is a ramp of the gain with the slope of the depth
     np.testing.assert_allclose(np.diff(gain[:, 0]), depth * np.diff(modulator))
+
+
+@pytest.mark.parametrize("waveform", list(dsp.effects.Waveform))
+@pytest.mark.parametrize("smooth", [0, 2, 10])
+def test_amplitude_of_all_waveforms_is_one(waveform, smooth):
+    lfo = dsp.effects.LFO(2.0, waveform, smooth=smooth)
+    assert np.max(np.abs(lfo.get_waveform(8000, 8000))) == pytest.approx(1, abs=5e-3)
