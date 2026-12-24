@@ -14,12 +14,10 @@ class TestBlockProcessing:
     x = np.random.default_rng(0).normal(0, 0.1, 1000)
 
     def _filter_in_blocks(self, filt: dsp.realtime.RealtimeFilter):
-        return np.concatenate(
-            [
-                filt.process_block(self.x[i : i + self.blocksize], 0)
-                for i in range(0, len(self.x), self.blocksize)
-            ]
-        )
+        y = self.x.copy()
+        for i in range(0, len(y), self.blocksize):
+            assert filt.process_block(y[i : i + self.blocksize], 0) is None
+        return y
 
     def _filter_per_sample(self, filt: dsp.realtime.RealtimeFilter):
         return np.array([filt.process_sample(v, 0) for v in self.x])
@@ -88,13 +86,10 @@ class TestBlockProcessing:
         per_sample = np.array([filt.process_sample(v, 0) for v in self.x])
 
         filt.reset_state()
-        per_block = np.concatenate(
-            [
-                filt.process_block(self.x[i : i + self.blocksize], 0)
-                for i in range(0, len(self.x), self.blocksize)
-            ]
-        )
-        assert per_block.shape == (len(self.x), 4)
+        per_block = np.zeros((len(self.x), 4))
+        per_block[:, 0] = self.x
+        for i in range(0, len(self.x), self.blocksize):
+            filt.process_block(per_block[i : i + self.blocksize], 0)
         np.testing.assert_allclose(per_block, per_sample)
 
     def test_partitioned_convolution_of_several_channels(self):
@@ -102,19 +97,19 @@ class TestBlockProcessing:
         x = np.random.default_rng(2).normal(0, 0.1, (1024, 2))
         filt = dsp.realtime.FIRUniformPartitioned(b)
         filt.prepare(self.blocksize, 2)
-        y = np.empty_like(x)
+        y = x.copy()
         for start in range(0, len(x), self.blocksize):
             block = slice(start, start + self.blocksize)
             for channel in range(2):
-                y[block, channel] = filt.process_block(x[block, channel], channel)
+                filt.process_block(y[block, channel], channel)
         np.testing.assert_allclose(y, sig.lfilter(b, [1.0], x, axis=0), atol=1e-12)
 
     def test_block_length_shorter_than_filter_order(self):
         b = sig.firwin(63, 0.3)
         filt = dsp.realtime.FIRFilter(b)
-        per_block = np.concatenate(
-            [filt.process_block(self.x[i : i + 8], 0) for i in range(0, 200, 8)]
-        )
+        per_block = self.x[:200].copy()
+        for i in range(0, 200, 8):
+            filt.process_block(per_block[i : i + 8], 0)
         np.testing.assert_allclose(
             per_block, sig.lfilter(b, [1.0], self.x[:200]), atol=1e-12
         )

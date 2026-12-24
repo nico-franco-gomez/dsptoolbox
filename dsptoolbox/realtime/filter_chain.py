@@ -37,9 +37,6 @@ class FilterChain(RealtimeFilter[float]):
             x = f.process_sample(x, channel)
         return x
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
         for f in self.filters:
-            block = f.process_block(block, channel)
-        return block
+            f.process_block(block, channel)

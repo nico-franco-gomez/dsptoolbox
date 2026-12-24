@@ -7,13 +7,28 @@ from numpy.typing import NDArray
 from ..classes.filter import Filter
 from ..classes.signal import Signal
 from ..standard.enums import FilterCoefficientsType
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _fir_filtering_sample_rust: Callable | None
 try:
     from .._rust import fir_filtering_sample as _fir_filtering_sample_rust
 except ImportError:
     _fir_filtering_sample_rust = None
+
+_fir_filtering_block_rust: Callable | None
+try:
+    from .._rust import (
+        fir_filtering_block as _fir_filtering_block_rust,
+    )
+except ImportError:
+    _fir_filtering_block_rust = None
+
+
+_BlockConvolver: Callable | None
+try:
+    from .._rust import BlockConvolver as _BlockConvolver
+except ImportError:
+    _BlockConvolver = None
 
 
 class FIRFilter(RealtimeFilter[float]):
@@ -58,7 +73,8 @@ class FIRFilter(RealtimeFilter[float]):
         return FIRFilter(b)
 
     def set_n_channels(self, n_channels: int) -> None:
-        self.state = np.zeros((self.order, n_channels))
+        # each channel is contiguous in memory: much faster
+        self.state = np.zeros((self.order, n_channels), order="F")
         self.current_state_ind: NDArray[np.int_] = np.zeros(n_channels, dtype=np.int_)
 
     def reset_state(self) -> None:
@@ -89,11 +105,19 @@ class FIRFilter(RealtimeFilter[float]):
         self.current_state_ind[channel] = write_index
         return y
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        if (
+            _in_place(_fir_filtering_block_rust, block)
+            and getattr(self.b, "dtype", None) == np.float64
+        ):
+            assert _fir_filtering_block_rust is not None
+            _fir_filtering_block_rust(
+                self.b, block, self.state, self.current_state_ind, channel
+            )
+            return
         if self.order == 0:
-            return self.b[0] * block
+            block *= self.b[0]
+            return
 
         # Unroll the circular buffer into the oldest-first delay line that the
         # convolution expects, and rewrite it from the block's tail afterwards
@@ -102,11 +126,10 @@ class FIRFilter(RealtimeFilter[float]):
             channel,
         ][::-1]
         extended = np.concatenate((delay_line, block))
-        output = np.convolve(extended, self.b)[self.order : self.order + len(block)]
+        block[:] = np.convolve(extended, self.b)[self.order : self.order + len(block)]
 
         self.state[:, channel] = extended[-self.order :]
         self.current_state_ind[channel] = self.order - 1
-        return output
 
 
 class FIRFilterOverlapSave(RealtimeFilter[float]):
@@ -160,31 +183,33 @@ class FIRFilterOverlapSave(RealtimeFilter[float]):
         self.total_length = fft.next_fast_len(len(self.fir) + blocksize_samples, True)
         self.fir_spectrum = fft.rfft(self.fir, n=self.total_length, axis=0)
         self.buffer = np.zeros((self.total_length, n_channels))
+        self._convolver = (
+            None
+            if _BlockConvolver is None
+            else _BlockConvolver(self.total_length, blocksize_samples)
+        )
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
-        """Apply FIR filter to a block. It is expected to have a single
-        dimension.
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        """Apply FIR filter to a block in place. Nothing is allocated.
 
         Parameters
         ----------
         block : NDArray[np.float64]
-            Block of new samples. It is expected that it only has a single
-            dimension corresponding to the defined block size.
+            New samples with a single dimension, whose length is the block
+            size. They are replaced by the output of the filter.
         channel : int
             Channel to which the passed block corresponds. It is not checked
             for performance.
 
         """
-        self.buffer[-self.blocksize :, channel] = block
-        output_data = fft.irfft(fft.rfft(self.buffer[:, channel]) * self.fir_spectrum)[
-            -self.blocksize :
-        ]
-
-        # Roll buffer
+        if self._convolver is not None:
+            self._convolver.overlap_save(block, self.buffer, self.fir_spectrum, channel)
+            return
         self.buffer[: -self.blocksize, channel] = self.buffer[self.blocksize :, channel]
-        return output_data
+        self.buffer[-self.blocksize :, channel] = block
+        block[:] = fft.irfft(
+            fft.rfft(self.buffer[:, channel]) * self.fir_spectrum, n=self.total_length
+        )[-self.blocksize :]
 
     def process_sample(self, x: float, channel: int) -> float:
         raise NotImplementedError("The convolution can only done via block-processing")
@@ -225,6 +250,11 @@ class FIRUniformPartitioned(FIRFilterOverlapSave):
     def prepare(self, blocksize_samples: int, n_channels: int) -> None:
         self.blocksize = blocksize_samples
         self.fft_size = blocksize_samples * 2
+        self._convolver = (
+            None
+            if _BlockConvolver is None
+            else _BlockConvolver(self.fft_size, blocksize_samples)
+        )
         self.__prepare_partitions(n_channels)
 
     def reset_state(self) -> None:
@@ -254,9 +284,21 @@ class FIRUniformPartitioned(FIRFilterOverlapSave):
         )
         self.input_buffer = np.zeros((self.fft_size, n_channels))
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        index = int(self.buffer_ind[channel])
+        # Advance filter buffer
+        self.buffer_ind[channel] = (index + 1) % self.n_partitions
+        if self._convolver is not None:
+            self._convolver.partitioned(
+                block,
+                self.input_buffer,
+                self.buffer_spectra,
+                self.partitioned_spectrum,
+                index,
+                channel,
+            )
+            return
+
         # Store new block in input buffer
         self.input_buffer[: self.blocksize, channel] = self.input_buffer[
             -self.blocksize :, channel
@@ -264,7 +306,6 @@ class FIRUniformPartitioned(FIRFilterOverlapSave):
         self.input_buffer[-self.blocksize :, channel] = block
 
         # Transform input
-        index = self.buffer_ind[channel]
         self.buffer_spectra[:, index, channel] = fft.rfft(self.input_buffer[:, channel])
 
         # Accumulate output of all filters with buffers
@@ -274,11 +315,8 @@ class FIRUniformPartitioned(FIRFilterOverlapSave):
             axis=1,
         )
 
-        # Advance filter buffer
-        self.buffer_ind[channel] = (index + 1) % self.n_partitions
-
         # Get output
-        return fft.irfft(output)[-self.blocksize :]
+        block[:] = fft.irfft(output)[-self.blocksize :]
 
 
 class FIRUniformPartitionedMultichannel(FIRUniformPartitioned):
@@ -321,6 +359,11 @@ class FIRUniformPartitionedMultichannel(FIRUniformPartitioned):
             )
         self.blocksize = blocksize_samples
         self.fft_size = blocksize_samples * 2
+        self._convolver = (
+            None
+            if _BlockConvolver is None
+            else _BlockConvolver(self.fft_size, blocksize_samples)
+        )
         self.__prepare_partitions()
 
     def __prepare_partitions(self) -> None:
@@ -347,44 +390,47 @@ class FIRUniformPartitionedMultichannel(FIRUniformPartitioned):
         )
         self.input_buffer = np.zeros((self.fft_size, self.n_channels))
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int = -1
-    ) -> NDArray[np.float64]:
-        """Process an input block.
+    def process_block(self, block: NDArray[np.float64], channel: int = -1) -> None:
+        """Process an input block in place. Nothing is allocated.
 
         Parameters
         ----------
         block : NDArray[np.float64]
             Block with input data. It is expected to have shape (time samples,
-            channels) and always contain all channels to process.
+            channels) and always contain all channels to process. It is
+            replaced by the output of the convolution.
         channel : int, optional
             Ignored, every channel is always processed at once. It is only
             accepted so that this class can be used through the
             `RealtimeFilter` interface. Default: -1.
 
-        Returns
-        -------
-        NDArray[np.float64]
-            Output of convolution with shape (time samples, channels)
-
         """
+        index = self.buffer_ind
+        # Advance filter buffer
+        self.buffer_ind = (index + 1) % self.n_partitions
+        if self._convolver is not None:
+            self._convolver.partitioned_multichannel(
+                block,
+                self.input_buffer,
+                self.buffer_spectra,
+                self.partitioned_spectrum,
+                index,
+            )
+            return
+
         # Store new block in input buffer
         self.input_buffer[: self.blocksize] = self.input_buffer[-self.blocksize :]
         self.input_buffer[-self.blocksize :] = block
 
         # Transform input
-        self.buffer_spectra[:, self.buffer_ind] = fft.rfft(self.input_buffer, axis=0)
+        self.buffer_spectra[:, index] = fft.rfft(self.input_buffer, axis=0)
 
         # Accumulate output of all filters with buffers
         output = np.sum(
             self.partitioned_spectrum
-            * self.buffer_spectra[:, self.buffer_ind - self.buffer_index_helper, ...],
+            * self.buffer_spectra[:, index - self.buffer_index_helper, ...],
             axis=1,
         )
 
-        # Advance filter buffer
-        self.buffer_ind += 1
-        self.buffer_ind %= self.n_partitions
-
         # Get output
-        return fft.irfft(output, axis=0)[-self.blocksize :]
+        block[:] = fft.irfft(output, axis=0)[-self.blocksize :]

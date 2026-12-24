@@ -9,6 +9,21 @@ can be combined freely through `FilterChain`.
 For offline filtering of a whole `Signal`, prefer `Filter` and `FilterBank`
 from the top-level namespace, which delegate to scipy.
 
+**Rule for the audio thread.** These structures are made to run in the callback of
+an audio stream, which must never wait:
+
+- `process_block` changes the samples that it is given and returns nothing. The
+  caller owns the memory; pass a copy to keep the input.
+- Nothing is allocated while processing, neither in Python nor in Rust. All memory
+  comes from the constructor, `set_n_channels` or `prepare`: call these, and
+  everything that computes coefficients, in another thread.
+- Nothing blocks: no locks, files, printing or waiting for other threads.
+
+New structures have to follow it; `tests/test_realtime/test_no_allocations.py`
+checks them. It holds with the compiled Rust functions and blocks of `float64`. The
+fallbacks in Python for an installation without them work in place as well, but do
+allocate. The interpreter itself creates small objects for every call.
+
 Time-domain structures:
 
 - `FIRFilter()`: FIR filter implemented in the time domain.

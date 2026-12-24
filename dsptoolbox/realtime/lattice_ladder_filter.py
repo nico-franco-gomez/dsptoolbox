@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from ..classes.filter import Filter
 from ..classes.signal import Signal
 from ..standard.enums import FilterCoefficientsType
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _lattice_filtering_fir_rust: Callable | None
 _lattice_filtering_fir_sample_rust: Callable | None
@@ -39,6 +39,24 @@ except ImportError:
     _lattice_ladder_filtering_iir_sample_rust = None
     _lattice_ladder_filtering_sos_rust = None
     _lattice_ladder_filtering_sos_sample_rust = None
+
+_lattice_filtering_fir_block_rust: Callable | None
+_lattice_filtering_iir_block_rust: Callable | None
+_lattice_filtering_sos_block_rust: Callable | None
+try:
+    from .._rust import (
+        lattice_filtering_fir_block as _lattice_filtering_fir_block_rust,
+    )
+    from .._rust import (
+        lattice_filtering_iir_block as _lattice_filtering_iir_block_rust,
+    )
+    from .._rust import (
+        lattice_filtering_sos_block as _lattice_filtering_sos_block_rust,
+    )
+except ImportError:
+    _lattice_filtering_fir_block_rust = None
+    _lattice_filtering_iir_block_rust = None
+    _lattice_filtering_sos_block_rust = None
 
 
 class LatticeLadderFilter(RealtimeFilter[float]):
@@ -298,6 +316,23 @@ class LatticeLadderFilter(RealtimeFilter[float]):
         ):
             return _lattice_filtering_fir_sample_rust(self.k, x, self.state, channel)
         return self.__lattice_filtering_fir_sample(x, channel)
+
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        function = (
+            _lattice_filtering_fir_block_rust
+            if not self.iir_filter
+            else _lattice_filtering_sos_block_rust
+            if self.sos_filtering
+            else _lattice_filtering_iir_block_rust
+        )
+        if not _in_place(function, block) or self.k.dtype != np.float64:
+            super().process_block(block, channel)
+            return
+        assert function is not None
+        if self.iir_filter:
+            function(self.k, self.c, block, self.state, channel)
+        else:
+            function(self.k, block, self.state, channel)
 
     def __lattice_ladder_filtering_sos_sample(self, x: float, channel: int) -> float:
         assert self.c is not None, "Ladder coefficients are needed"

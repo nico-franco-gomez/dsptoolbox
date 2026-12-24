@@ -378,10 +378,12 @@ class TestFilterTopologies:
         expected = np.array([f.process_sample(i, 1) for i in x])
         for _ in range(2):
             f = new()
-            y = np.concatenate([f.process_block(b, 1) for b in np.split(x, [1, 90])])
+            y = x.copy()
+            for block in np.split(y, [1, 90]):
+                f.process_block(block, 1)
             np.testing.assert_allclose(y, expected, rtol=1e-12)
             np.testing.assert_allclose(f.state, [[0.0, expected[-1]]], rtol=1e-12)
-            assert f.process_block(x[:0], 1).size == 0
+            f.process_block(y[:0], 1)  # nothing to do
             monkeypatch.setattr(module, "_exponential_average_block_rust", None)
 
     def test_exponential_averager_time_constant(self):
@@ -389,8 +391,9 @@ class TestFilterTopologies:
         f = dsp.realtime.ExponentialAverageFilter(
             0.01, 0.05, self.fs_hz, 1.0 - np.exp(-1.0)
         )
-        up = f.process_block(np.ones(self.fs_hz), 0)
-        down = f.process_block(np.zeros(self.fs_hz), 0)
+        up, down = np.ones(self.fs_hz), np.zeros(self.fs_hz)
+        f.process_block(up, 0)
+        f.process_block(down, 0)
         n_up, n_down = round(0.01 * self.fs_hz), round(0.05 * self.fs_hz)
         np.testing.assert_allclose(up[n_up - 1], 1.0 - np.exp(-1.0), rtol=1e-9)
         np.testing.assert_allclose(down[n_down - 1], np.exp(-1.0), rtol=1e-9)
@@ -638,7 +641,7 @@ class TestFilterTopologies:
         actual_state = state.copy()
         actual = [
             _state_space_filtering_sample_rust(
-                a, b, c, float(d), sample, actual_state, 1
+                a, b, c, float(d), sample, actual_state, np.empty(3), 1
             )
             for sample in samples
         ]
@@ -672,11 +675,10 @@ class TestFilterTopologies:
         fir.prepare(blocksize, 1)
         n_blocks = len(noise) // blocksize + 1
         noise = noise.pad_trim(n_blocks * blocksize)
-        accumulator = np.zeros_like(noise.time_data)
+        accumulator = noise.time_data.copy()
         for n in range(n_blocks):
-            stop = min((n + 1) * blocksize, len(accumulator))
-            sl = slice(n * blocksize, stop)
-            accumulator[sl, 0] = fir.process_block(noise.time_data[sl, 0], 0)
+            sl = slice(n * blocksize, (n + 1) * blocksize)
+            fir.process_block(accumulator[sl, 0], 0)
 
         reference = sig.oaconvolve(
             noise.time_data[:, 0], rir.time_data[:, 0], mode="full"
@@ -695,11 +697,10 @@ class TestFilterTopologies:
         fir.prepare(blocksize)
         n_blocks = len(noise) // blocksize + 1
         noise = noise.pad_trim(n_blocks * blocksize)
-        accumulator = np.zeros_like(noise.time_data)
+        accumulator = noise.time_data.copy()
         for n in range(n_blocks):
-            stop = min((n + 1) * blocksize, len(accumulator))
-            sl = slice(n * blocksize, stop)
-            accumulator[sl, :] = fir.process_block(noise.time_data[sl, :])
+            sl = slice(n * blocksize, (n + 1) * blocksize)
+            fir.process_block(accumulator[sl, :])
 
         reference = sig.oaconvolve(
             noise.time_data[:, 0], rir.time_data[:, 0], mode="full"
@@ -921,9 +922,9 @@ class TestFilterTopologies:
         expected_data = block[:, None].copy()
         _warped_fir_filtering_python(b, -0.6, expected_data, expected_state)
         expected_block[:] = expected_data[:, 0]
-        actual_block = np.empty(len(block))
+        actual_block = block.copy()
         actual_state = state[:, :1].copy()
-        _warped_fir_filtering_block_rust(b, -0.6, block, actual_block, actual_state, 0)
+        _warped_fir_filtering_block_rust(b, -0.6, actual_block, actual_state, 0)
         np.testing.assert_allclose(actual_block, expected_block, rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(actual_state, expected_state, rtol=1e-12, atol=1e-12)
 
@@ -935,13 +936,12 @@ class TestFilterTopologies:
             filt.b, filt.sigmas, filt.warp, expected_data, expected_state
         )
         expected_block[:] = expected_data[:, 0]
-        actual_block = np.empty(len(block))
+        actual_block = block.copy()
         actual_state = state[: filt.N, :1].copy()
         _warped_iir_filtering_block_rust(
             filt.b,
             filt.sigmas,
             filt.warp,
-            block,
             actual_block,
             actual_state,
             0,

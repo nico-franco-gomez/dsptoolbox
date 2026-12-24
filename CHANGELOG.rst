@@ -12,7 +12,7 @@ Unreleased
 ----------
 Added
 ~~~~~
-- `realtime.ExponentialAverageFilter.process_block`: whole blocks in Rust
+- Rust implementations of `process_block` for all structures of ``realtime``
 - `FadeType.RaisedCosine`: half of a Hann window (zero slope at both ends)
   for the fades of signals and generators
 - `transforms.cepstrum(..., remove_delay=True)` removes the linear phase of
@@ -86,6 +86,8 @@ Added
 
 Bugfix
 ~~~~~~
+- `realtime.FIRUniformPartitioned` with more than one channel: all channels
+  shared one position in the buffer, so that every output was wrong
 - `room_acoustics.generate_synthetic_rir`:
 
   - the coefficients of the detailed absorption for north and south were used for
@@ -189,6 +191,9 @@ Bugfix
 
 Misc
 ~~~~
+- `process_block` of all structures in ``realtime`` changes the block in place,
+  returns nothing and does not allocate (breaking). For `StateVariableFilter`
+  the block has four columns, with the input in the first one
 - The large source files were split by topic (e.g., `transfer_functions` into
   measurement, windowing, phase, ...; the plots and the processing methods of the
   classes are in base classes). The public names of the modules are the same,

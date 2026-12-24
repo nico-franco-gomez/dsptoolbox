@@ -4,7 +4,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..helpers.smoothing import _get_smoothing_factor_ema
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _exponential_average_block_rust: Callable | None
 try:
@@ -72,22 +72,15 @@ class ExponentialAverageFilter(RealtimeFilter[float]):
         self.state[0, channel] = y
         return y
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
-        if (
-            _exponential_average_block_rust is None
-            or getattr(block, "dtype", None) != np.float64
-            or not 0 <= channel < self.state.shape[1]
-        ):
-            return super().process_block(block, channel)
-        output: NDArray[np.float64] = np.empty(len(block), dtype=np.float64)
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        if not _in_place(_exponential_average_block_rust, block):
+            super().process_block(block, channel)
+            return
+        assert _exponential_average_block_rust is not None
         _exponential_average_block_rust(
             self.increase_coefficient,
             self.decrease_coefficient,
             block,
-            output,
             self.state,
             channel,
         )
-        return output

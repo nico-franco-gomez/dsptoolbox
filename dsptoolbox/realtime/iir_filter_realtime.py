@@ -6,13 +6,21 @@ from scipy.signal import lfilter
 
 from ..classes.filter import Filter
 from ..standard.enums import FilterCoefficientsType
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _iir_filtering_sample_rust: Callable | None
 try:
     from .._rust import iir_filtering_sample as _iir_filtering_sample_rust
 except ImportError:
     _iir_filtering_sample_rust = None
+
+_iir_filtering_block_rust: Callable | None
+try:
+    from .._rust import (
+        iir_filtering_block as _iir_filtering_block_rust,
+    )
+except ImportError:
+    _iir_filtering_block_rust = None
 
 
 class IIRFilter(RealtimeFilter[float]):
@@ -91,14 +99,14 @@ class IIRFilter(RealtimeFilter[float]):
         self.state[-1, channel] = x * self.b[-1] - y * self.a[-1]
         return y
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
-        if self.order == 0:
-            return self.b[0] * block
-
-        # The state of a transposed direct form 2 is exactly lfilter's zi
-        output, self.state[:, channel] = lfilter(
-            self.b, self.a, block, zi=self.state[:, channel]
-        )
-        return output
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        if _in_place(_iir_filtering_block_rust, block):
+            assert _iir_filtering_block_rust is not None
+            _iir_filtering_block_rust(self.b, self.a, block, self.state, channel)
+        elif self.order == 0:
+            block *= self.b[0]
+        else:
+            # The state of a transposed direct form 2 is exactly lfilter's zi
+            block[:], self.state[:, channel] = lfilter(
+                self.b, self.a, block, zi=self.state[:, channel]
+            )

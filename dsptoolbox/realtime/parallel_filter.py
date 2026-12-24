@@ -14,13 +14,21 @@ from ..generators import dirac
 from ..standard.enums import FilterCoefficientsType
 from .fir_filter_realtime import FIRFilter
 from .iir_filter_realtime import IIRFilter
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _parallel_filtering_sample_rust: Callable | None
 try:
     from .._rust import parallel_filtering_sample as _parallel_filtering_sample_rust
 except ImportError:
     _parallel_filtering_sample_rust = None
+
+_parallel_filtering_block_rust: Callable | None
+try:
+    from .._rust import (
+        parallel_filtering_block as _parallel_filtering_block_rust,
+    )
+except ImportError:
+    _parallel_filtering_block_rust = None
 
 
 class ParallelFilter(RealtimeFilter[float]):
@@ -311,10 +319,12 @@ class ParallelFilter(RealtimeFilter[float]):
 
     def _allocate_rust_states(self, n_channels: int) -> None:
         self._rust_iir_state = np.zeros((len(self.iir), 2, n_channels))
-        self._rust_fir_state = np.zeros((max(len(self._rust_fir_b) - 1, 0), n_channels))
+        self._rust_fir_state = np.zeros(
+            (max(len(self._rust_fir_b) - 1, 0), n_channels), order="F"
+        )
         self._rust_fir_index: NDArray[np.int64] = np.zeros(n_channels, dtype=np.int64)
         self._rust_delay_state = np.zeros(
-            (max(len(self._rust_delay_b) - 1, 0), n_channels)
+            (max(len(self._rust_delay_b) - 1, 0), n_channels), order="F"
         )
         self._rust_delay_index: NDArray[np.int64] = np.zeros(n_channels, dtype=np.int64)
 
@@ -417,3 +427,27 @@ class ParallelFilter(RealtimeFilter[float]):
         for f in self.iir:
             y += f.process_sample(x, channel)
         return y
+
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        if (
+            not _in_place(_parallel_filtering_block_rust, block)
+            or self._rust_iir_b.dtype != np.float64
+            or self._rust_fir_b.dtype != np.float64
+            or self._rust_delay_b.dtype != np.float64
+        ):
+            super().process_block(block, channel)
+            return
+        assert _parallel_filtering_block_rust is not None
+        _parallel_filtering_block_rust(
+            self._rust_iir_b,
+            self._rust_iir_a,
+            self._rust_fir_b,
+            self._rust_delay_b,
+            block,
+            self._rust_iir_state,
+            self._rust_fir_state,
+            self._rust_fir_index,
+            self._rust_delay_state,
+            self._rust_delay_index,
+            channel,
+        )

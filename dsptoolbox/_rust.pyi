@@ -15,6 +15,19 @@ def kautz_filtering_sample(
     complex_advance_state: NDArray[np.float64],
     channel: int,
 ) -> float: ...
+def kautz_filtering_block(
+    real_poles: NDArray[np.float64],
+    real_coefficients: NDArray[np.float64],
+    complex_q: NDArray[np.float64],
+    complex_r: NDArray[np.float64],
+    complex_coefficients: NDArray[np.float64],
+    block: NDArray[np.float64],
+    real_state: NDArray[np.float64],
+    real_advance_state: NDArray[np.float64],
+    complex_state: NDArray[np.float64],
+    complex_advance_state: NDArray[np.float64],
+    channel: int,
+) -> None: ...
 def parallel_filtering_sample(
     iir_b: NDArray[np.float64],
     iir_a: NDArray[np.float64],
@@ -28,6 +41,19 @@ def parallel_filtering_sample(
     delay_index: NDArray[np.int64],
     channel: int,
 ) -> float: ...
+def parallel_filtering_block(
+    iir_b: NDArray[np.float64],
+    iir_a: NDArray[np.float64],
+    fir_b: NDArray[np.float64],
+    delay_b: NDArray[np.float64],
+    block: NDArray[np.float64],
+    iir_state: NDArray[np.float64],
+    fir_state: NDArray[np.float64],
+    fir_index: NDArray[np.int64],
+    delay_state: NDArray[np.float64],
+    delay_index: NDArray[np.int64],
+    channel: int,
+) -> None: ...
 def fir_filtering_sample(
     b: NDArray[np.float64],
     input: float,
@@ -35,6 +61,13 @@ def fir_filtering_sample(
     current_state_ind: NDArray[np.int64],
     channel: int,
 ) -> float: ...
+def fir_filtering_block(
+    b: NDArray[np.float64],
+    block: NDArray[np.float64],
+    state: NDArray[np.float64],
+    current_state_ind: NDArray[np.int64],
+    channel: int,
+) -> None: ...
 def iir_filtering_sample(
     b: NDArray[np.float64],
     a: NDArray[np.float64],
@@ -42,6 +75,13 @@ def iir_filtering_sample(
     state: NDArray[np.float64],
     channel: int,
 ) -> float: ...
+def iir_filtering_block(
+    b: NDArray[np.float64],
+    a: NDArray[np.float64],
+    block: NDArray[np.float64],
+    state: NDArray[np.float64],
+    channel: int,
+) -> None: ...
 def state_space_filtering_sample(
     a: NDArray[np.float64],
     b: NDArray[np.float64],
@@ -49,8 +89,19 @@ def state_space_filtering_sample(
     d: float,
     input: float,
     state: NDArray[np.float64],
+    next_state: NDArray[np.float64],
     channel: int,
 ) -> float: ...
+def state_space_filtering_block(
+    a: NDArray[np.float64],
+    b: NDArray[np.float64],
+    c: NDArray[np.float64],
+    d: float,
+    block: NDArray[np.float64],
+    state: NDArray[np.float64],
+    next_state: NDArray[np.float64],
+    channel: int,
+) -> None: ...
 def lattice_filtering_fir(
     k: NDArray[np.float64],
     time_data: NDArray[np.float64],
@@ -62,6 +113,12 @@ def lattice_filtering_fir_sample(
     state: NDArray[np.float64],
     channel: int,
 ) -> float: ...
+def lattice_filtering_fir_block(
+    k: NDArray[np.float64],
+    block: NDArray[np.float64],
+    state: NDArray[np.float64],
+    channel: int,
+) -> None: ...
 def lattice_filtering_iir(
     k: NDArray[np.float64],
     c: NDArray[np.float64],
@@ -75,6 +132,13 @@ def lattice_filtering_iir_sample(
     state: NDArray[np.float64],
     channel: int,
 ) -> float: ...
+def lattice_filtering_iir_block(
+    k: NDArray[np.float64],
+    c: NDArray[np.float64],
+    block: NDArray[np.float64],
+    state: NDArray[np.float64],
+    channel: int,
+) -> None: ...
 def lattice_filtering_sos(
     k: NDArray[np.float64],
     c: NDArray[np.float64],
@@ -88,6 +152,13 @@ def lattice_filtering_sos_sample(
     state: NDArray[np.float64],
     channel: int,
 ) -> float: ...
+def lattice_filtering_sos_block(
+    k: NDArray[np.float64],
+    c: NDArray[np.float64],
+    block: NDArray[np.float64],
+    state: NDArray[np.float64],
+    channel: int,
+) -> None: ...
 def warped_fir_filtering(
     b: NDArray[np.float64],
     warp: float,
@@ -104,8 +175,7 @@ def warped_fir_filtering_sample(
 def warped_fir_filtering_block(
     b: NDArray[np.float64],
     warp: float,
-    input: NDArray[np.float64],
-    output: NDArray[np.float64],
+    block: NDArray[np.float64],
     state: NDArray[np.float64],
     channel: int,
 ) -> None: ...
@@ -128,19 +198,52 @@ def warped_iir_filtering_block(
     b: NDArray[np.float64],
     sigmas: NDArray[np.float64],
     warp: float,
-    input: NDArray[np.float64],
-    output: NDArray[np.float64],
+    block: NDArray[np.float64],
     state: NDArray[np.float64],
     channel: int,
 ) -> None: ...
 def exponential_average_block(
     increase_coefficient: float,
     decrease_coefficient: float,
-    input: NDArray[np.float64],
-    output: NDArray[np.float64],
+    block: NDArray[np.float64],
     state: NDArray[np.float64],
     channel: int,
 ) -> None: ...
+def state_variable_filtering_block(
+    g: float,
+    resonance: float,
+    scale: float,
+    block: NDArray[np.float64],
+    state: NDArray[np.float64],
+    channel: int,
+) -> None: ...
+
+class BlockConvolver:
+    def __init__(self, fft_size: int, blocksize: int) -> None: ...
+    def overlap_save(
+        self,
+        block: NDArray[np.float64],
+        history: NDArray[np.float64],
+        filter: NDArray[np.complex128],
+        channel: int,
+    ) -> None: ...
+    def partitioned(
+        self,
+        block: NDArray[np.float64],
+        history: NDArray[np.float64],
+        spectra: NDArray[np.complex128],
+        filter: NDArray[np.complex128],
+        position: int,
+        channel: int,
+    ) -> None: ...
+    def partitioned_multichannel(
+        self,
+        block: NDArray[np.float64],
+        history: NDArray[np.float64],
+        spectra: NDArray[np.complex128],
+        filter: NDArray[np.complex128],
+        position: int,
+    ) -> None: ...
 
 # Transforms
 def morlet_wavelet(
