@@ -632,3 +632,46 @@ def test_spectrogram_without_cache_follows_the_parameters():
 def test_signal_of_one_sample():
     s = dsp.Signal(None, np.array([0.5]), 8000)
     assert s.time_data.shape == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda s: s.pad_trim(150),
+        lambda s: s.pad_trim(50, in_the_end=False),
+        lambda s: s.modify_signal_length(10 / 8000, -20 / 8000),
+        lambda s: s.trim_with_time_selection(0.005, 0.01),
+        lambda s: s.apply_gain(-6.0),
+        lambda s: s.apply_gain(np.array([-6.0, 3.0])),
+        lambda s: s.fade(dsp.FadeType.Linear, 0.002),
+        lambda s: s.detrend(1),
+        lambda s: s.delay(10, channels=1),
+        lambda s: s.fractional_delay(3.3 / 8000, channels=0),
+        lambda s: s.fractional_delay(3.3 / 8000, keep_length=True),
+        lambda s: s.resample(12000),
+    ],
+)
+def test_linear_operations_retain_the_imaginary_part(operation):
+    """The same happens to the real and to the imaginary part."""
+    real, imag = np.random.default_rng(0).normal(0, 0.1, (2, 100, 2))
+    y = operation(dsp.Signal(None, real + 1j * imag, 8000))
+    for part, expected in ((y.time_data, real), (y.time_data_imaginary, imag)):
+        np.testing.assert_allclose(
+            part, operation(dsp.Signal(None, expected, 8000)).time_data, atol=1e-12
+        )
+
+
+def test_level_operations_of_complex_signals_use_the_magnitude():
+    n = np.arange(100)
+    x = np.where((n >= 20) & (n < 70), 0.2 * np.exp(1j * np.pi / 7 * n), 0.0)
+    signal = dsp.Signal(None, x, 8000)
+
+    trimmed, start, stop = signal.trim_with_level_threshold(-20.0)
+    assert (start, stop) == (20, 70)
+    np.testing.assert_allclose(
+        trimmed.time_data + 1j * trimmed.time_data_imaginary, x[20:70, None]
+    )
+
+    normalized = signal.normalize(-6.0)
+    y = normalized.time_data + 1j * normalized.time_data_imaginary
+    np.testing.assert_allclose(y[:, 0], x / 0.2 * 10 ** (-6 / 20), atol=1e-12)

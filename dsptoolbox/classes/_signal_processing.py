@@ -47,6 +47,13 @@ class SignalProcessing(MultichannelData):
         time_data: NDArray[np.float64]
         time_data_imaginary: NDArray[np.float64] | None
 
+    @property
+    def _whole_time_data(self) -> NDArray:
+        """Time data including the imaginary part, if there is one."""
+        if self.time_data_imaginary is None:
+            return self.time_data
+        return self.time_data + 1j * self.time_data_imaginary
+
     def pad_trim(self, desired_length_samples: int, in_the_end: bool = True) -> Self:
         """Return a copy of the signal with padded or trimmed time data.
 
@@ -64,14 +71,11 @@ class SignalProcessing(MultichannelData):
             New padded or trimmed signal.
 
         """
-        new_time_data = np.zeros((desired_length_samples, self.number_of_channels))
-        for n in range(self.number_of_channels):
-            new_time_data[:, n] = _pad_trim(
-                self.time_data[:, n],
-                desired_length_samples,
-                in_the_end=in_the_end,
+        return self.copy_with_new_time_data(
+            _pad_trim(
+                self._whole_time_data, desired_length_samples, in_the_end=in_the_end
             )
-        return self.copy_with_new_time_data(new_time_data)
+        )
 
     def modify_signal_length(
         self, start_seconds: float | None, end_seconds: float | None
@@ -120,7 +124,7 @@ class SignalProcessing(MultichannelData):
         if start_samples < 0 and end_samples < 0:
             assert len(self) > -(start_samples + end_samples), "Trimming is too much"
 
-        td = self.time_data
+        td = self._whole_time_data
         if start_samples >= 0:
             td = np.pad(td, ((start_samples, 0), (0, 0)))
         else:
@@ -161,7 +165,8 @@ class SignalProcessing(MultichannelData):
         assert at_start or at_end, "Either start or end should be trimmed"
 
         threshold_linear = from_db(threshold_db, True)
-        above_threshold = np.where(np.abs(self.time_data) >= threshold_linear)
+        td = self._whole_time_data
+        above_threshold = np.where(np.abs(td) >= threshold_linear)
         if len(above_threshold[0]) == 0:
             raise ValueError(
                 f"No sample reaches the threshold of {threshold_db} dB, so "
@@ -180,7 +185,7 @@ class SignalProcessing(MultichannelData):
             stop = self.length_samples
 
         return (
-            self.copy_with_new_time_data(self.time_data[start:stop]),
+            self.copy_with_new_time_data(td[start:stop]),
             start,
             stop,
         )
@@ -237,7 +242,7 @@ class SignalProcessing(MultichannelData):
 
         assert end_sample > start_sample, "Invalid time window"
         selection = slice(start_sample, end_sample)
-        return self.copy_with_new_time_data(self.time_data[selection, ...])
+        return self.copy_with_new_time_data(self._whole_time_data[selection, ...])
 
     def normalize(
         self,
@@ -270,10 +275,13 @@ class SignalProcessing(MultichannelData):
         - Normalization can be done for peak or RMS. The latter might
           generate a signal with samples above 0 dBFS if
           `signal.constrain_amplitude=False`.
+        - The magnitude is regarded for complex signals.
 
         """
         return self.copy_with_new_time_data(
-            _normalize(self.time_data, norm_dbfs, peak_normalization, each_channel)
+            _normalize(
+                self._whole_time_data, norm_dbfs, peak_normalization, each_channel
+            )
         )
 
     def fade(
@@ -310,26 +318,16 @@ class SignalProcessing(MultichannelData):
             "Fade length should not be longer than the signal itself"
         )
 
-        new_time_data = np.empty_like(self.time_data)
-        for n in range(self.number_of_channels):
-            vec = self.time_data[:, n].copy()
-            if at_start:
-                vec = _fade(
-                    vec,
+        new_time_data = self._whole_time_data.copy()
+        for start in (True, False):
+            if at_start if start else at_end:
+                new_time_data = _fade(
+                    new_time_data,
                     length_fade_seconds,
                     mode=fade_type,
                     sampling_rate_hz=self.sampling_rate_hz,
-                    at_start=True,
+                    at_start=start,
                 )
-            if at_end:
-                vec = _fade(
-                    vec,
-                    length_fade_seconds,
-                    mode=fade_type,
-                    sampling_rate_hz=self.sampling_rate_hz,
-                    at_start=False,
-                )
-            new_time_data[:, n] = vec
         return self.copy_with_new_time_data(new_time_data)
 
     def apply_gain(self, gain_db: float | NDArray[np.float64]) -> Self:
@@ -356,11 +354,7 @@ class SignalProcessing(MultichannelData):
         gain_linear = from_db(np.atleast_1d(gain_db), True)
         if len(gain_linear) == 1:
             gain_linear = gain_linear[0]
-        new_sig = self.copy_with_new_time_data(self.time_data * gain_linear)
-        imaginary = new_sig.time_data_imaginary
-        if imaginary is not None:
-            new_sig.time_data_imaginary = imaginary * gain_linear
-        return new_sig
+        return self.copy_with_new_time_data(self._whole_time_data * gain_linear)
 
     def detrend(self, polynomial_order: int = 0) -> Self:
         """Return the detrended signal.
@@ -379,7 +373,7 @@ class SignalProcessing(MultichannelData):
         """
         assert polynomial_order >= 0, "Polynomial order should be positive"
         return self.copy_with_new_time_data(
-            _detrend(self.time_data.copy(), polynomial_order)
+            _detrend(self._whole_time_data.copy(), polynomial_order)
         )
 
     def dither(
@@ -678,13 +672,6 @@ class SignalProcessing(MultichannelData):
         assert delay_seconds >= 0, "Delay must be positive"
         if delay_seconds == 0:
             return self.copy()
-        if self.time_data_imaginary is not None:
-            warn(
-                "Imaginary time data will be ignored in this function. "
-                + "Delay it manually by creating another signal object, if "
-                + "needed.",
-                stacklevel=2,
-            )
         delay_samples = delay_seconds * self.sampling_rate_hz
         if keep_length:
             assert delay_samples < self.time_data.shape[0], (
@@ -702,17 +689,15 @@ class SignalProcessing(MultichannelData):
             delay_samples, order, side_lobe_suppression_db
         )
 
-        # Copy data
-        new_time_data = self.time_data
-
         # Create space for the filter in the end of signal
+        time_data = self._whole_time_data
         new_time_data = _pad_trim(
-            new_time_data, self.time_data.shape[0] + len(frac_delay_filter) - 1
+            time_data, time_data.shape[0] + len(frac_delay_filter) - 1
         )
 
         # Delay channels
         new_time_data[:, channel_indices] = oaconvolve(
-            self.time_data[:, channel_indices],
+            time_data[:, channel_indices],
             frac_delay_filter[..., None],
             mode="full",
             axes=0,
@@ -787,7 +772,7 @@ class SignalProcessing(MultichannelData):
         ) == len(channel_indices), "There is at least an invalid channel number"
 
         # Copy data
-        new_time_data = self.time_data
+        new_time_data = self._whole_time_data
 
         # Handle delayed and undelayed channels
         channels_not = np.setdiff1d(np.arange(new_time_data.shape[1]), channel_indices)
@@ -841,7 +826,7 @@ class SignalProcessing(MultichannelData):
             numerator=desired_sampling_rate_hz, denominator=self.sampling_rate_hz
         )
         u, d = ratio.as_integer_ratio()
-        new_time_data = resample_poly(self.time_data, up=u, down=d, axis=0)
+        new_time_data = resample_poly(self._whole_time_data, up=u, down=d, axis=0)
         new_sig = self.copy_with_new_time_data(
             new_time_data * (d / u) if rescaling else new_time_data
         )

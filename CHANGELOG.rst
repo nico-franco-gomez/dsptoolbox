@@ -281,6 +281,11 @@ Bugfix
   their peak
 - `room_acoustics.descriptors` ignored `automatic_trimming_rir` for a
   `MultiBandSignal`
+- The imaginary part of a complex `Signal` was lost in `pad_trim`,
+  `modify_signal_length`, `trim_with_level_threshold`,
+  `trim_with_time_selection`, `normalize`, `fade`, `apply_gain`, `detrend`,
+  `delay`, `fractional_delay` and `resample`. `normalize` and
+  `trim_with_level_threshold` use the magnitude of complex signals
 
 Misc
 ~~~~

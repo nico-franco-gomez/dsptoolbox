@@ -288,10 +288,10 @@ def _compute_energy_decay_curve(
     # Get noise estimation
     if stopping_index != len(time_data):
         # Either from the end
-        noise_power = np.var(time_data[stopping_index:])
+        noise_power = float(np.var(time_data[stopping_index:]))
     elif min(start_index, detected_start_index) > 0:
         # Assume there is no noise in the end, take at least until the start
-        noise_power = np.var(time_data[: min(start_index, detected_start_index)])
+        noise_power = float(np.var(time_data[: min(start_index, detected_start_index)]))
     else:
         noise_power = 0.0
 
