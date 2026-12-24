@@ -241,8 +241,8 @@ class FIRUniformPartitioned(FIRFilterOverlapSave):
             partitioned[: len(partition), n] = partition
         self.partitioned_spectrum = fft.rfft(partitioned, axis=0, n=self.fft_size)
 
-        # Buffer index for filter
-        self.buffer_ind = 0
+        # Position in the buffer of spectra, which every channel advances itself
+        self.buffer_ind: NDArray[np.int64] = np.zeros(n_channels, dtype=np.int64)
 
         # Helper for avoiding allocations in process
         self.buffer_index_helper = np.arange(self.n_partitions)
@@ -264,22 +264,18 @@ class FIRUniformPartitioned(FIRFilterOverlapSave):
         self.input_buffer[-self.blocksize :, channel] = block
 
         # Transform input
-        self.buffer_spectra[:, self.buffer_ind, channel] = fft.rfft(
-            self.input_buffer[:, channel]
-        )
+        index = self.buffer_ind[channel]
+        self.buffer_spectra[:, index, channel] = fft.rfft(self.input_buffer[:, channel])
 
         # Accumulate output of all filters with buffers
         output = np.sum(
             self.partitioned_spectrum
-            * self.buffer_spectra[
-                :, self.buffer_ind - self.buffer_index_helper, channel
-            ],
+            * self.buffer_spectra[:, index - self.buffer_index_helper, channel],
             axis=1,
         )
 
         # Advance filter buffer
-        self.buffer_ind += 1
-        self.buffer_ind %= self.n_partitions
+        self.buffer_ind[channel] = (index + 1) % self.n_partitions
 
         # Get output
         return fft.irfft(output)[-self.blocksize :]

@@ -97,6 +97,18 @@ class TestBlockProcessing:
         assert per_block.shape == (len(self.x), 4)
         np.testing.assert_allclose(per_block, per_sample)
 
+    def test_partitioned_convolution_of_several_channels(self):
+        b = np.random.default_rng(1).normal(0, 0.1, 300)
+        x = np.random.default_rng(2).normal(0, 0.1, (1024, 2))
+        filt = dsp.realtime.FIRUniformPartitioned(b)
+        filt.prepare(self.blocksize, 2)
+        y = np.empty_like(x)
+        for start in range(0, len(x), self.blocksize):
+            block = slice(start, start + self.blocksize)
+            for channel in range(2):
+                y[block, channel] = filt.process_block(x[block, channel], channel)
+        np.testing.assert_allclose(y, sig.lfilter(b, [1.0], x, axis=0), atol=1e-12)
+
     def test_block_length_shorter_than_filter_order(self):
         b = sig.firwin(63, 0.3)
         filt = dsp.realtime.FIRFilter(b)
