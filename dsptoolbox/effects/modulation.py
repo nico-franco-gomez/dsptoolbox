@@ -140,9 +140,11 @@ class Chorus(AudioEffect):
         modulators : `LFO` or list or tuple or NDArray[np.float64], optional
             This is the modulators signal that modifies the delay of the
             carrier signal. It can either be an LFO, a list or tuple of LFOs or
-            a numpy array with delay values in milliseconds. If the length of
-            the numpy array is different to that of the carrier signal, it is
-            zero-padded or trimmed in the end to match the length.
+            a numpy array with delay values in milliseconds, which replaces
+            base delays and depths. Its shape is (time samples, voices), or
+            (time samples) for a single voice. If the length of the numpy array
+            is different to that of the carrier signal, it is zero-padded or
+            trimmed in the end to match the length.
             Passing `None` in the constructor generates a harmonic LFO with
             frequency 2 Hz which uses a random phase for each voice to be
             delayed with. Frequency values between 0.1 Hz and 4 Hz are
@@ -154,7 +156,10 @@ class Chorus(AudioEffect):
         Notes
         -----
         - The effect is equally applied to all channels.
-        - The duration of the signal is always maintained.
+        - The duration of the signal is always maintained: what is delayed
+          beyond the end is lost.
+        - Delays that would be negative (depth larger than the base delay, or
+          values of an array) are set to 0.
         - Signal's peak values are always kept.
         - Setting a low base delay and low depth results in a flanger sound.
 
@@ -191,7 +196,12 @@ class Chorus(AudioEffect):
 
         if modulators is not None:
             if isinstance(modulators, np.ndarray):
-                modulators_array = np.atleast_2d(modulators)
+                modulators_array = (
+                    modulators[:, None] if modulators.ndim == 1 else modulators
+                )
+                assert modulators_array.ndim == 2, (
+                    "The modulators must have the shape (time samples, voices)"
+                )
                 nv_mod = modulators_array.shape[1]
             elif isinstance(modulators, (list, tuple)):
                 nv_mod = len(modulators)
@@ -199,7 +209,11 @@ class Chorus(AudioEffect):
                 nv_mod = 1
         else:
             assert self.modulators is not None
-            nv_mod = len(self.modulators)
+            nv_mod = (
+                self.modulators.shape[1]
+                if isinstance(self.modulators, np.ndarray)
+                else len(self.modulators)
+            )
 
         # Extract number of voices
         self.number_of_voices = max(nv_base, nv_depths, nv_mod)
@@ -222,7 +236,6 @@ class Chorus(AudioEffect):
                 "Unsupported modulators type. Use LFO or numpy.ndarray"
             )
             if isinstance(modulators, np.ndarray):
-                modulators_array = np.atleast_2d(modulators)
                 assert modulators_array.shape[1] == self.number_of_voices, (
                     "The modulators signal must "
                     + "have the same number of channels as there are "
@@ -284,7 +297,8 @@ class Chorus(AudioEffect):
         modulators : LFO or list or tuple or NDArray[np.float64], optional
             This defines the modulators signal. It can be a single LFO object
             or a list containing an LFO for each voice. Alternatively, a
-            numpy.ndarray with shape (time samples, voice) can be passed. If
+            numpy.ndarray with the delays in ms and the shape (time samples,
+            voices), or (time samples) for a single voice, can be passed. If
             the length in the time axis does not match, it is zero-padded or
             trimmed in the end. Default: `None`.
         mix_percent : float, optional
@@ -321,23 +335,22 @@ class Chorus(AudioEffect):
             modulation = _pad_trim(self.modulators.copy(), len(signal))
 
         # Delays in samples
-        modulation = np.round(modulation * 1e-3 * fs).astype(int)
-        max_delay_samples = np.abs(modulation).max()
+        delays = np.maximum(np.round(modulation * 1e-3 * fs).astype(int), 0)
+        max_delay_samples = np.max(delays)
 
-        # Original time data
-        td = _pad_trim(signal.time_data, le + max_delay_samples)
+        td = signal.time_data
         peak_values = self._get_peak_values(td)
-        new_td = np.zeros_like(td)
 
-        # Add modulated voices. Could be improved...
-        for ind in np.arange(td.shape[0] - max_delay_samples):
-            new_td[ind, :] = td[ind, :]
-            for v in range(self.number_of_voices):
-                new_td[ind, :] += td[ind + modulation[ind, v], :]
+        # Add modulated voices, with silence before the start of the signal
+        padded = np.pad(td, ((max_delay_samples, 0), (0, 0)))
+        now = np.arange(le) + max_delay_samples
+        new_td = td.copy()
+        for v in range(self.number_of_voices):
+            new_td += padded[now - delays[:, v], :]
 
         # Mix with clean signal
         new_td = new_td * self.mix + td * (1 - self.mix)
 
-        new_td = self._restore_peak_values(_pad_trim(new_td, le), peak_values)
+        new_td = self._restore_peak_values(new_td, peak_values)
 
         return signal.copy_with_new_time_data(new_td)

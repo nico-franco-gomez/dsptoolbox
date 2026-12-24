@@ -125,7 +125,7 @@ class TestEffectsModule:
 
     def testChorusSingleVoiceMatchesClosedForm(self):
         """With a single voice and zero modulation depth, the chorus reduces
-        to a fixed-lag comb filter `y[n] = x[n] + x[n + delay]` (peak values
+        to a fixed-lag comb filter `y[n] = x[n] + x[n - delay]` (peak values
         restored afterwards). This is verified both as an exact array
         equality and via the cross-correlation peak lag against the dry
         input.
@@ -146,8 +146,7 @@ class TestEffectsModule:
         out = chor.apply(sig).time_data[:, 0]
 
         d = int(round(base_delay_ms * 1e-3 * fs))
-        x_padded = np.append(x, np.zeros(d))
-        expected = x + x_padded[d : d + n_samples]
+        expected = x + np.append(np.zeros(d), x)[:n_samples]
 
         peak_in = np.max(np.abs(x))
         peak_expected = np.max(np.abs(expected))
@@ -155,15 +154,15 @@ class TestEffectsModule:
 
         np.testing.assert_allclose(out, expected_scaled, atol=1e-10)
 
-        # Independent cross-check: the delayed copy x[n + d] embedded in the
+        # Independent cross-check: the delayed copy x[n - d] embedded in the
         # output shows up in the cross-correlation between output and dry
-        # input as a secondary peak at lag == -d (besides the dominant
+        # input as a secondary peak at lag == d (besides the dominant
         # zero-lag peak from the direct/undelayed path).
         xcorr = np.correlate(out, x, mode="full")
         lags = np.arange(-n_samples + 1, n_samples)
-        negative = lags < 0
-        peak_lag = lags[negative][np.argmax(xcorr[negative])]
-        assert peak_lag == -d
+        off_center = lags != 0
+        peak_lag = lags[off_center][np.argmax(xcorr[off_center])]
+        assert peak_lag == d
 
     def testChorusInvalidParametersRaise(self):
         with pytest.raises(AssertionError):
@@ -181,6 +180,42 @@ class TestEffectsModule:
                 base_delays_ms=[10, 20],
                 modulators=dsp.effects.LFO(1.0),
             )
+
+
+def _comb(x, delays):
+    """Sum of the signal and its voices, at the peak level of the signal."""
+    y = x.copy()
+    for delay in delays.T:
+        for n in range(len(x)):
+            if n >= delay[n]:
+                y[n] += x[n - delay[n]]
+    return y * np.max(np.abs(x), axis=0) / np.max(np.abs(y), axis=0)
+
+
+def test_chorus_with_an_array_of_delays():
+    """One dimension is one voice, two are (time samples, voices)."""
+    fs_hz = 1000  # one sample is 1 ms
+    x = np.random.default_rng(1).normal(0, 0.1, (300, 2))
+    one = np.linspace(3, 40, 300).round()
+    two = np.stack([one, one[::-1]], axis=1)
+    chorus = dsp.effects.Chorus(modulators=one)
+    assert chorus.number_of_voices == 1
+    for modulators in (one, two):
+        chorus = dsp.effects.Chorus(modulators=modulators)
+        chorus.set_parameters(mix_percent=100)  # retains the array
+        y = chorus.apply(dsp.Signal(None, x, fs_hz)).time_data
+        delays = modulators.reshape(300, -1).astype(int)
+        np.testing.assert_allclose(y, _comb(x, delays), atol=1e-14)
+
+
+def test_chorus_is_causal():
+    """Nothing before an impulse, also if the depth exceeds the base delay."""
+    x = np.zeros(2000)
+    x[1000] = 0.5
+    lfo = dsp.effects.LFO(4.0, dsp.effects.Waveform.Harmonic)
+    chorus = dsp.effects.Chorus(20, 5, lfo)
+    y = chorus.apply(dsp.Signal(None, x, 8000)).time_data[:, 0]
+    assert np.all(y[:1000] == 0.0) and y[1000] > 0.0
 
 
 def test_tremolo_with_an_array_as_modulator():

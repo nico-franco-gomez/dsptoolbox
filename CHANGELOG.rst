@@ -263,6 +263,10 @@ Bugfix
   as its power, so that the result depended on the level of the signal
 - `effects.LFO` with a smoothed square wave has an amplitude of 1 (before, up
   to 1.55)
+- The soft clip of `effects.Distortion` saturates at high levels. It folded back,
+  since the input of the cubic function was not limited
+- `effects.Chorus` delays its voices instead of reading ahead. A one-dimensional
+  array of delays is a single voice, and `set_parameters` can be used afterwards
 - `Signal` accepts a single sample. `Signal.activity_detector` failed when the
   noise was only one sample long or empty
 - `transfer_functions.min_phase_ir` and `transfer_functions.minimum_phase` failed

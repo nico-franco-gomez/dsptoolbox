@@ -38,14 +38,16 @@ def _hard_clip_distortion(
 def _soft_clip_distortion(
     inp: NDArray[np.float64], distortion_level_db: float, offset_db: float
 ) -> NDArray[np.float64]:
-    """Applies non-linear cubic distortion."""
+    """Applies non-linear cubic distortion. The cubic function has its maximum
+    at 1: the input is limited there, so that it saturates instead of folding
+    back."""
     offset_linear = 10 ** (offset_db / 20)
     distortion_level_linear = 10 ** (distortion_level_db / 20)
     normalized = inp * _inverse_level(np.max(np.abs(inp), axis=0)) * (2 / 3)
     normalized += offset_linear
     normalized *= distortion_level_linear
-    normalized = normalized - normalized**3 / 3
-    return np.clip(normalized, a_min=-2 / 3, a_max=2 / 3)
+    normalized = np.clip(normalized, a_min=-1, a_max=1)
+    return normalized - normalized**3 / 3
 
 
 def _clean_signal(
