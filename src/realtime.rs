@@ -23,6 +23,7 @@ pub fn add_functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(warped_iir_filtering, module)?)?;
     module.add_function(wrap_pyfunction!(warped_iir_filtering_sample, module)?)?;
     module.add_function(wrap_pyfunction!(warped_iir_filtering_block, module)?)?;
+    module.add_function(wrap_pyfunction!(exponential_average_block, module)?)?;
     Ok(())
 }
 
@@ -755,6 +756,42 @@ fn warped_iir_filtering_block(
         output[sample] =
             process_warped_iir_sample(&b, &sigmas, warp, input[sample], &mut state, channel);
     }
+
+    Ok(())
+}
+
+#[pyfunction]
+fn exponential_average_block(
+    increase_coefficient: f64,
+    decrease_coefficient: f64,
+    input: PyReadonlyArray1<'_, f64>,
+    mut output: PyReadwriteArray1<'_, f64>,
+    mut state: PyReadwriteArray2<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let input = input.as_array();
+    let mut output = output.as_array_mut();
+    let mut state = state.as_array_mut();
+    if input.len() != output.len() {
+        return Err(PyValueError::new_err("input and output lengths must match"));
+    }
+    if state.shape()[0] == 0 || state.shape()[1] <= channel {
+        return Err(PyValueError::new_err(
+            "filter state does not contain the requested channel",
+        ));
+    }
+
+    let mut y = state[[0, channel]];
+    for (x, out) in input.iter().zip(output.iter_mut()) {
+        let coefficient = if *x > y {
+            increase_coefficient
+        } else {
+            decrease_coefficient
+        };
+        y = x * coefficient + (1.0 - coefficient) * y;
+        *out = y;
+    }
+    state[[0, channel]] = y;
 
     Ok(())
 }

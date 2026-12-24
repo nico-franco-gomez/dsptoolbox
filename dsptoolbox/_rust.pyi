@@ -133,6 +133,14 @@ def warped_iir_filtering_block(
     state: NDArray[np.float64],
     channel: int,
 ) -> None: ...
+def exponential_average_block(
+    increase_coefficient: float,
+    decrease_coefficient: float,
+    input: NDArray[np.float64],
+    output: NDArray[np.float64],
+    state: NDArray[np.float64],
+    channel: int,
+) -> None: ...
 
 # Transforms
 def morlet_wavelet(

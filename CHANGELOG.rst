@@ -12,6 +12,7 @@ Unreleased
 ----------
 Added
 ~~~~~
+- `realtime.ExponentialAverageFilter.process_block`: whole blocks in Rust
 - `FadeType.RaisedCosine`: half of a Hann window (zero slope at both ends)
   for the fades of signals and generators
 - `transforms.cepstrum(..., remove_delay=True)` removes the linear phase of

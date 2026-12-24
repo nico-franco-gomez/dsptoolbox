@@ -1,7 +1,16 @@
+from collections.abc import Callable
+
 import numpy as np
+from numpy.typing import NDArray
 
 from ..helpers.smoothing import _get_smoothing_factor_ema
 from .realtime_filter import RealtimeFilter
+
+_exponential_average_block_rust: Callable | None
+try:
+    from .._rust import exponential_average_block as _exponential_average_block_rust
+except ImportError:
+    _exponential_average_block_rust = None
 
 
 class ExponentialAverageFilter(RealtimeFilter[float]):
@@ -29,6 +38,9 @@ class ExponentialAverageFilter(RealtimeFilter[float]):
         accuracy_step_response : float, optional
             This represents the value that the step response should reach after
             the increase or decrease time. It has to in ]0; 1[. Default: 0.95.
+            Pass `1 - 1/e` for times that are the time constants of the
+            exponential, e.g., 0.125 s for the time weighting "Fast" of a sound
+            level meter.
 
         """
         self.sampling_rate_hz = sampling_rate_hz
@@ -59,3 +71,23 @@ class ExponentialAverageFilter(RealtimeFilter[float]):
             )
         self.state[0, channel] = y
         return y
+
+    def process_block(
+        self, block: NDArray[np.float64], channel: int
+    ) -> NDArray[np.float64]:
+        if (
+            _exponential_average_block_rust is None
+            or getattr(block, "dtype", None) != np.float64
+            or not 0 <= channel < self.state.shape[1]
+        ):
+            return super().process_block(block, channel)
+        output: NDArray[np.float64] = np.empty(len(block), dtype=np.float64)
+        _exponential_average_block_rust(
+            self.increase_coefficient,
+            self.decrease_coefficient,
+            block,
+            output,
+            self.state,
+            channel,
+        )
+        return output

@@ -363,6 +363,38 @@ class TestFilterTopologies:
         for i in n:
             f.process_sample(i, 0)
 
+    def test_exponential_averager_blocks(self, monkeypatch):
+        """Blocks give what single samples give, with and without Rust."""
+        from dsptoolbox.realtime import exponential_average_filter as module
+
+        x = _rng.normal(0, 0.1, 500) ** 2.0
+
+        def new():
+            f = dsp.realtime.ExponentialAverageFilter(1e-3, 5e-3, self.fs_hz)
+            f.set_n_channels(2)
+            return f
+
+        f = new()
+        expected = np.array([f.process_sample(i, 1) for i in x])
+        for _ in range(2):
+            f = new()
+            y = np.concatenate([f.process_block(b, 1) for b in np.split(x, [1, 90])])
+            np.testing.assert_allclose(y, expected, rtol=1e-12)
+            np.testing.assert_allclose(f.state, [[0.0, expected[-1]]], rtol=1e-12)
+            assert f.process_block(x[:0], 1).size == 0
+            monkeypatch.setattr(module, "_exponential_average_block_rust", None)
+
+    def test_exponential_averager_time_constant(self):
+        """With an accuracy of 1 - 1/e, the times are time constants."""
+        f = dsp.realtime.ExponentialAverageFilter(
+            0.01, 0.05, self.fs_hz, 1.0 - np.exp(-1.0)
+        )
+        up = f.process_block(np.ones(self.fs_hz), 0)
+        down = f.process_block(np.zeros(self.fs_hz), 0)
+        n_up, n_down = round(0.01 * self.fs_hz), round(0.05 * self.fs_hz)
+        np.testing.assert_allclose(up[n_up - 1], 1.0 - np.exp(-1.0), rtol=1e-9)
+        np.testing.assert_allclose(down[n_down - 1], np.exp(-1.0), rtol=1e-9)
+
     def test_parallel_filterbank(self):
         rir = dsp.ImpulseResponse(RIR_PATH)
         poles = np.logspace(np.log10(1e-2), np.log10(np.pi * 0.95), 3, endpoint=True)
