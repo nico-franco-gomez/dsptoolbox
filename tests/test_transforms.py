@@ -281,7 +281,7 @@ class TestTransformsModule:
         dsp.transforms.cwt(self.speech, query_f, morlet, True)
 
     def test_morlet_wavelet_rust_backend_parity(self):
-        from dsptoolbox.transforms._transforms import _morlet_wavelet_python
+        from dsptoolbox.transforms.wavelets import _morlet_wavelet_python
 
         try:
             from dsptoolbox._rust import morlet_wavelet
@@ -302,7 +302,7 @@ class TestTransformsModule:
             )
 
     def test_squeeze_scale_rust_backend_parity(self):
-        from dsptoolbox.transforms._transforms import _squeeze_scale_python
+        from dsptoolbox.transforms.wavelets import _squeeze_scale_python
 
         try:
             from dsptoolbox._rust import squeeze_scale
@@ -323,11 +323,11 @@ class TestTransformsModule:
 
     @pytest.fixture(params=["rust", "python"])
     def squeezing_backend(self, request, monkeypatch):
-        from dsptoolbox.transforms import _transforms
+        from dsptoolbox.transforms import wavelets
 
         if request.param == "python":
-            monkeypatch.setattr(_transforms, "_squeeze_scale_rust", None)
-        elif _transforms._squeeze_scale_rust is None:
+            monkeypatch.setattr(wavelets, "_squeeze_scale_rust", None)
+        elif wavelets._squeeze_scale_rust is None:
             pytest.skip("Rust extension is not available")
 
     @pytest.mark.parametrize("frequency", [300.0, 1000.0, 4000.0, 12000.0, 18000.0])
@@ -466,7 +466,7 @@ class TestTransformsModule:
         dsp.transforms.laguerre(sp, dsp.WarpingFactor.Erb)
 
     def test_laguerre_rust_backend_parity(self):
-        from dsptoolbox.transforms._transforms import _laguerre_python
+        from dsptoolbox.transforms.warping import _laguerre_python
 
         try:
             from dsptoolbox._rust import laguerre

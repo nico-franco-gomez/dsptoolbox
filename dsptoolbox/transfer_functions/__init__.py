@@ -42,30 +42,27 @@ Analyze TF/IR:
 
 """
 
+from .conversion import combine_ir_with_dirac, filter_to_ir, ir_to_filter
 from .enums import (
     DiracNormalization,
     FirPhaseMode,
     SmoothingDomain,
     TransferFunctionType,
 )
-from .transfer_functions import (
-    average_irs,
-    combine_ir_with_dirac,
-    complex_smoothing,
-    compute_transfer_function,
+from .harmonic_distortion import harmonic_distortion_analysis, harmonics_from_chirp_ir
+from .measurement import average_irs, compute_transfer_function, spectral_deconvolve
+from .phase import (
     excess_group_delay,
-    filter_to_ir,
-    find_ir_latency,
     group_delay,
-    harmonic_distortion_analysis,
-    harmonics_from_chirp_ir,
-    ir_to_filter,
     lin_phase_from_mag,
     min_phase_from_mag,
     min_phase_ir,
     minimum_group_delay,
     minimum_phase,
-    spectral_deconvolve,
+)
+from .smoothing import complex_smoothing
+from .windowing import (
+    find_ir_latency,
     trim_ir,
     window_centered_ir,
     window_frequency_dependent,

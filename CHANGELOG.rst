@@ -171,6 +171,11 @@ Bugfix
 
 Misc
 ~~~~
+- The large source files were split by topic (e.g., `transfer_functions` into
+  measurement, windowing, phase, ...; the plots and the processing methods of the
+  classes are in base classes). The public names of the modules are the same,
+  but imports from the inner files (e.g.,
+  ``dsptoolbox.transforms.transforms``) must use the module instead
 - `room_acoustics.generate_synthetic_rir` is much faster: from 3.6 s to 16 ms
   for one second in a room of 76 m³ with a reverberation time of 1 s, and from
   37 s to 0.11 s with seven bands of detailed absorption (without numba). The

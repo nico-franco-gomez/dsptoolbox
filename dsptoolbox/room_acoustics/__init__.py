@@ -28,31 +28,22 @@ Modal analysis:
 
 """
 
+from .energy_decay import reverb_time
 from .enums import ReverbTime, RoomAcousticsDescriptor
-from .modal_analysis import (
+from .image_sources import generate_synthetic_rir
+from .modal_analysis import identify_modes, iter_poles, modal_residues, stabilize_poles
+from .modal_estimators import (
     CMIF,
     LSCF,
     AutoRegressive,
     MatrixPencil,
-    ModalModel,
-    ModeIdentification,
-    OrderPoles,
     StabilityCriteria,
-    StabilizationOrder,
     VectorFitting,
-    identify_modes,
-    iter_poles,
-    modal_residues,
-    stabilize_poles,
 )
-from .room_acoustics import (
-    ShoeboxRoom,
-    convolve_rir_on_signal,
-    descriptors,
-    find_ir_start,
-    generate_synthetic_rir,
-    reverb_time,
-)
+from .modal_model import ModalModel, ModeIdentification, OrderPoles, StabilizationOrder
+from .parameters import descriptors
+from .room_impulse_response import convolve_rir_on_signal, find_ir_start
+from .rooms import ShoeboxRoom
 
 __all__ = [
     "reverb_time",

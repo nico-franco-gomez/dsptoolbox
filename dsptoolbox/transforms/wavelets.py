@@ -1,44 +1,17 @@
-"""Backend for special module."""
+"""
+Continuous wavelet transform
+"""
 
-from collections.abc import Callable, Iterable
+from __future__ import annotations
+
+from collections.abc import Iterable
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.signal import get_window, lfilter
+from scipy.signal import get_window, oaconvolve, resample_poly
 
-_laguerre_rust: Callable | None
-_warp_time_series_rust: Callable | None
-_squeeze_scale_rust: Callable | None
-_morlet_wavelet_rust: Callable | None
-try:
-    from .._rust import morlet_wavelet as _morlet_wavelet_rust  # noqa: I001
-    from .._rust import laguerre as _laguerre_rust  # noqa: I001
-    from .._rust import warp_time_series as _warp_time_series_rust  # noqa: I001
-    from .._rust import squeeze_scale as _squeeze_scale_rust  # noqa: I001
-except ImportError:
-    _morlet_wavelet_rust = None
-    _laguerre_rust = None
-    _warp_time_series_rust = None
-    _squeeze_scale_rust = None
-
-
-def _pitch2frequency(tuning_a_hz: float = 440.0) -> NDArray[np.float64]:
-    """This function returns a vector having frequencies for pitches
-    0 to 127 (Midi compatible), where 0 is C0.
-
-    Parameters
-    ----------
-    tuning_a_hz : float, optional
-        Tuning for A4 in Hz. Default: 440.
-
-    Returns
-    -------
-    freqs : NDArray[np.float64]
-        Frequencies for each pitch. It always has length 128.
-
-    """
-    N = 128
-    return tuning_a_hz * 2 ** ((np.arange(N) - 69) / 12)
+from ..classes.signal import Signal
+from ._backend import _morlet_wavelet_rust, _squeeze_scale_rust
 
 
 class Wavelet:
@@ -492,94 +465,198 @@ def _get_kernels_vqt(
     return kernels
 
 
-def _warp_time_series_python(
-    td: NDArray[np.float64], warping_factor: float
-) -> NDArray[np.float64]:
-    """Warp or unwarp a time series using the Python implementation."""
-    warped_td = np.zeros_like(td)
+def cwt(
+    signal: Signal,
+    frequencies: NDArray[np.float64],
+    wavelet: Wavelet | MorletWavelet,
+    channel: NDArray[np.float64] | None = None,
+    synchrosqueezed: bool = False,
+    apply_synchrosqueezed_normalization: bool = False,
+) -> NDArray[np.complex128]:
+    """Returns a scalogram by means of the continuous wavelet transform.
 
-    dirac = np.zeros(td.shape[0])
-    dirac[0] = 1
+    Parameters
+    ----------
+    signal : `Signal`
+        Signal for which to compute the cwt.
+    frequencies : NDArray[np.float64]
+        Frequencies to query with the wavelet.
+    wavelet : `Wavelet` or `MorletWavelet`
+        Type of wavelet to use. It must be a class inherited from the
+        `Wavelet` class.
+    channel : NDArray[np.float64], optional
+        Channel for which to compute the cwt. If `None`, all channels are
+        computed. Default: `None`.
+    synchrosqueezed : bool, optional
+        When `True`, the scalogram is synchrosqueezed using the phase
+        transform: at every time sample, the value of each scale moves to the
+        frequency at which its phase turns. Values at negative frequencies or
+        outside of `frequencies` are dropped. Default: `False`.
+    apply_synchrosqueezed_normalization : bool, optional
+        When `True`, the synchrosqueezed scalogram is the density over angular
+        frequency as shown in Eq. (2.4) of [1]. When `False`, a sinusoid has
+        the same level as without synchrosqueezing, for any number of
+        frequencies. This is only done for synchrosqueezed scalograms.
+        Default: `False`.
 
-    b = np.array([-warping_factor, 1])
-    a = np.array([1, -warping_factor])
+    Returns
+    -------
+    scalogram : NDArray[np.complex128]
+        Complex scalogram with shape (frequency, time sample,
+        channel).
 
-    warped_td = dirac[..., None] * td[0, :]
+    Notes
+    -----
+    - Zero-padding in the beginning is done for reducing boundary effects.
 
-    for n in np.arange(1, td.shape[0]):
-        dirac = lfilter(b, a, dirac)
-        warped_td += dirac[..., None] * td[n, :]
-    return warped_td
+    References
+    ----------
+    - [1]: Ingrid Daubechies, Jianfeng Lu, Hau-Tieng Wu. Synchrosqueezed
+      wavelet transforms: An empirical mode decomposition-like tool. 2011.
+    - General information about synchrosqueezing:
+      https://dsp.stackexchange.com/questions/71398/synchrosqueezing-wavelet
+      -transform-explanation
 
+    """
+    if channel is None:
+        channel = np.arange(signal.number_of_channels)
+    channel = np.atleast_1d(channel)
+    td = signal.time_data[:, channel]
 
-def _warp_time_series(
-    td: NDArray[np.float64], warping_factor: float
-) -> NDArray[np.float64]:
-    """Warp or unwarp a time series, preferring the Rust implementation."""
-    if _warp_time_series_rust is not None:
-        return _warp_time_series_rust(td, warping_factor)
-    return _warp_time_series_python(td, warping_factor)
+    def get_scale(frequency: float) -> NDArray[np.complex128]:
+        wv = np.array(wavelet.get_wavelet(frequency, signal.sampling_rate_hz))
+        wv /= np.abs(wv).sum()
+        return oaconvolve(td, wv[..., None], axes=0, mode="same")
 
+    if synchrosqueezed:
+        return _synchrosqueezed_cwt(
+            map(get_scale, frequencies),
+            td.shape,
+            frequencies,
+            signal.sampling_rate_hz,
+            wavelet,
+            apply_synchrosqueezed_normalization,
+        )
 
-def _laguerre_python(
-    td: NDArray[np.float64], warping_factor: float
-) -> NDArray[np.float64]:
-    """Compute the discrete Laguerre transform with SciPy filtering."""
-    xx = td[::-1, ...]
-    output = np.zeros_like(xx)
-
-    b = np.array([warping_factor, 1.0])
-    a = np.array([1.0, warping_factor])
-    normalization = (1.0 - warping_factor**2.0) ** 0.5
-
-    xx = lfilter(normalization, a, xx, axis=0)
-    output[0, :] = xx[-1, :]
-
-    for stage in range(1, xx.shape[0]):
-        xx = lfilter(b, a, xx, axis=0)
-        output[stage, :] = xx[-1, :]
-    return output
-
-
-def _laguerre(td: NDArray[np.float64], warping_factor: float) -> NDArray[np.float64]:
-    """Compute the discrete Laguerre transform, preferring Rust."""
-    if _laguerre_rust is not None:
-        return _laguerre_rust(td, warping_factor)
-    return _laguerre_python(td, warping_factor)
+    scalogram = np.zeros((len(frequencies), *td.shape), dtype=np.complex128)
+    for ind_f, f in enumerate(frequencies):
+        scalogram[ind_f, ...] = get_scale(f)
+    return scalogram
 
 
-try:
-    import numba as nb
+def vqt(
+    signal: Signal,
+    channel: NDArray[np.int_] | None = None,
+    q: float = 1,
+    gamma: float = 50,
+    octaves: tuple = (1, 5),
+    bins_per_octave: int = 24,
+    a4_tuning: int = 440,
+    window: str | tuple = "hann",
+) -> tuple[NDArray[np.float64], NDArray[np.complex128]]:
+    """Variable-Q Transform. This is a special case of the continuous wavelet
+    transform with complex morlet wavelets for the time-frequency analysis.
+    Constant-Q Transform can be obtained by setting `gamma = 0`.
 
-    @nb.jit(
-        nb.types.Array(nb.complex128, 2, "C")(
-            nb.types.Array(nb.complex128, 2, "C"),
-            nb.types.Array(nb.complex128, 1, "C"),
-            nb.types.Array(nb.complex128, 1, "C"),
-            nb.types.Array(nb.complex128, 2, "C"),
-        ),
-        parallel=True,
-        cache=True,
+    Parameters
+    ----------
+    signal : `Signal`
+        Signal for which to compute the cqt coefficients.
+    channel : NDArray[np.float64] or int, optional
+        Channel(s) for which to compute the cqt coefficients. If `None`,
+        all channels are computed. Default: `None`.
+    q : float, optional
+        Q-factor. 1 would be the optimal value but setting it to something
+        lower might increase temporal resolution at the expense of frequency
+        resolution. Default: 1.
+    gamma : float, optional
+        This is the factor for the bandwidth adaptation (in Hz). This extends
+        the bandwidth of each kernel. Set to 0 for obtaining the Constant-Q
+        Transform. Default: 50.
+    octaves : list with length 2, optional
+        Range of musical octaves for which to compute the cqt coefficients.
+        [1, 4] computes all corresponding frequencies from C1 up until B4.
+        Exact frequencies are adapted from the a4-tuning parameter.
+        Default: [1, 5].
+    bins_per_octave : int, optional
+        Number of frequency bins to divide an octave. Default: 24.
+    a4_tuning : int, optional
+        Frequency for A4 in Hz. Default: 440.
+    window : str or tuple, optional
+        Type of window to use for the kernels. This is directly passed
+        to `scipy.signal.get_window()`, so that a tuple containing a window
+        type and an additional parameter can be used. Default: `'hann'`.
+
+    Returns
+    -------
+    f : NDArray[np.float64]
+        Frequency vector.
+    vqt : NDArray[np.complex128]
+        VQT coefficients with shape (frequency, time samples, channel).
+
+    References
+    ----------
+    - Schörkhuber and Klapuri: CONSTANT-Q TRANSFORM TOOLBOX FOR MUSIC
+      PROCESSING.
+    - Schörkhuber et. al.: A Matlab Toolbox for Efficient Perfect
+      Reconstruction Time-Frequency Transforms with Log-Frequency Resolution.
+
+    """
+    if channel is None:
+        channel = np.arange(signal.number_of_channels)
+    channel = np.atleast_1d(channel)
+
+    td = signal.time_data[:, channel]
+
+    # Highest frequency corresponds to the B of the last octave
+    highest_f = a4_tuning * 2 ** (octaves[1] - 4 + 2 / 12)
+
+    # Find necessary sampling rate, i.e., one with nyquist just above
+    # highest frequency. This delivers the necessary decimation factor.
+    decimation = max(1, int((signal.sampling_rate_hz // 2) / (highest_f * 1.1)))
+    mid_fs = signal.sampling_rate_hz // decimation
+    td = resample_poly(td, up=1, down=decimation, axis=0)
+
+    # Gamma adaptation
+    gamma = gamma / signal.sampling_rate_hz * mid_fs
+
+    kernels = _get_kernels_vqt(q, highest_f, bins_per_octave, mid_fs, window, gamma)
+
+    octs = octaves[1] - octaves[0] + 1
+    cqt = np.zeros(
+        (octs * len(kernels), signal.time_data.shape[0], td.shape[1]),
+        dtype=np.complex128,
     )
-    def _dft_backend(
-        time_data: NDArray[np.complex128],
-        freqs_normalized: NDArray[np.complex128],
-        dft_factor: NDArray[np.complex128],
-        spectrum: NDArray[np.complex128],
-    ) -> NDArray[np.complex128]:
-        for ind in nb.prange(len(freqs_normalized)):
-            spectrum[ind, :] = np.exp(dft_factor * freqs_normalized[ind]) @ time_data
-        return spectrum
 
-except ModuleNotFoundError as e:
-    str(e)
+    for oc in np.arange(octs):
+        # Accumulator for octave
+        acc = np.zeros((len(kernels), td.shape[0], td.shape[1]), dtype=np.complex128)
 
-    def _dft_backend(
-        time_data: NDArray[np.complex128],
-        freqs_normalized: NDArray[np.complex128],
-        dft_factor: NDArray[np.complex128],
-        spectrum: NDArray[np.complex128],
-    ) -> NDArray[np.complex128]:
-        for ind in range(len(freqs_normalized)):
-            spectrum[ind, :] = np.exp(dft_factor * freqs_normalized[ind]) @ time_data
-        return spectrum
+        for ind, k in enumerate(kernels):
+            acc[ind, ...] = oaconvolve(td, k[..., None], mode="same", axes=0)
+
+        # Resample back to original sampling rate and save
+        if oc != 0:
+            acc = resample_poly(acc, up=2**oc, down=1, axis=1)
+
+        if decimation != 1:
+            acc = resample_poly(acc, up=decimation, down=1, axis=1)
+
+        length_diff = acc.shape[1] - cqt.shape[1]
+        if length_diff > 0:
+            acc = acc[:, : cqt.shape[1], :]
+        elif length_diff < 0:
+            acc = np.pad(acc, ((0, 0), (0, -length_diff), (0, 0)))
+        cqt[oc * len(kernels) : (oc + 1) * len(kernels), ...] = acc
+        # Decimate for further computation
+        td = resample_poly(td, up=1, down=2, axis=0)
+
+    # Invert frequency axis
+    cqt = np.flip(cqt, axis=0)
+    n_bins = octs * bins_per_octave
+    f = a4_tuning * 2 ** (
+        np.linspace(
+            octaves[0] - 4 - 9 / 12, octaves[1] - 4 + 2 / 12, n_bins, endpoint=False
+        )
+    )
+    return f, cqt

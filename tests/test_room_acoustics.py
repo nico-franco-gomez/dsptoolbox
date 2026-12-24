@@ -320,7 +320,7 @@ class TestRoomAcousticsModule:
                 for name, exponent in zip(names, exponents, strict=True):
                     gain = gain * (1 - absorption[name]) ** (exponent / 2)
                 expected[sample] += gain
-        backend = dsp.room_acoustics._room_acoustics
+        backend = dsp.room_acoustics.image_sources
         rir = backend._generate_rir(
             dimensions,
             room.detailed_absorption["absorption_matrix"],
