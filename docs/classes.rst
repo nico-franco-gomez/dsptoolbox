@@ -11,6 +11,7 @@ Signal
    :members:
    :special-members: [, __init__, ]
    :undoc-members:
+   :inherited-members:
    :show-inheritance:
 
 ImpulseResponse
@@ -20,6 +21,7 @@ ImpulseResponse
    :members:
    :special-members: [, __init__, ]
    :undoc-members:
+   :inherited-members:
    :show-inheritance:
 
 MultiBandSignal
@@ -29,6 +31,7 @@ MultiBandSignal
    :members:
    :special-members: [, __init__, ]
    :undoc-members:
+   :inherited-members:
    :show-inheritance:
 
 Filter
@@ -38,6 +41,7 @@ Filter
    :members:
    :special-members: [, __init__, ]
    :undoc-members:
+   :inherited-members:
    :show-inheritance:
 
 FilterBank
@@ -47,6 +51,7 @@ FilterBank
    :members:
    :special-members: [, __init__, ]
    :undoc-members:
+   :inherited-members:
    :show-inheritance:
 
 Spectrum
@@ -56,4 +61,5 @@ Spectrum
    :members:
    :special-members: [, __init__, ]
    :undoc-members:
+   :inherited-members:
    :show-inheritance:
