@@ -269,6 +269,40 @@ class TestRoomAcousticsModule:
         with pytest.raises(AssertionError):
             dsp.room_acoustics.find_ir_start(self.rir, 20)
 
+    @staticmethod
+    def _post_filter(sampling_rate_hz):
+        return dsp.Filter.iir_filter(
+            order=2,
+            frequency_hz=50.0,
+            type_of_pass=dsp.FilterPassType.Highpass,
+            filter_design_method=dsp.IirDesignMethod.Butterworth,
+            sampling_rate_hz=sampling_rate_hz,
+        )
+
+    def test_generate_synthetic_rir_post_filter(self):
+        def generate(post_filter):
+            return dsp.room_acoustics.generate_synthetic_rir(
+                dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], 0.5),
+                [1, 1.2, 1.2],
+                [4.2, 2.9, 1.2],
+                16000,
+                0.3,
+                post_filter=post_filter,
+            )
+
+        f = self._post_filter(16000)
+        plain, filtered = generate(None), generate(f)
+        assert isinstance(filtered, dsp.ImpulseResponse)
+        b, a = sig.butter(2, 50, "highpass", fs=16000)
+        expected = sig.lfilter(b, a, plain.time_data, axis=0)
+        np.testing.assert_allclose(filtered.time_data, expected, atol=1e-9)
+        twice = generate(dsp.FilterBank([f, f]))
+        assert isinstance(twice, dsp.ImpulseResponse)
+        expected = sig.lfilter(b, a, expected, axis=0)
+        np.testing.assert_allclose(twice.time_data, expected, atol=1e-9)
+        with pytest.raises(AssertionError):
+            generate(self._post_filter(48000))
+
     def test_generate_synthetic_rir(self):
         r = dsp.room_acoustics.ShoeboxRoom([3, 4, 5], None, 0.97)
         dsp.room_acoustics.generate_synthetic_rir(
@@ -277,12 +311,11 @@ class TestRoomAcousticsModule:
             receiver_position=[1, 1, 1],
             total_length_seconds=0.3,
             sampling_rate_hz=44100,
-            apply_bandpass=False,
             add_noise_reverberant_tail=False,
             max_order=None,
         )
         r.set_wall_absorption({w: _rng.uniform(0.94, 0.96, size=4) for w in Wall})
-        # Use max order, wall absorption, reverberant tail and bandpass
+        # Use max order, wall absorption, reverberant tail and a filter
         # (they are all independent from each other)
         dsp.room_acoustics.generate_synthetic_rir(
             room=r,
@@ -290,7 +323,7 @@ class TestRoomAcousticsModule:
             receiver_position=[1, 1, 1],
             total_length_seconds=0.3,
             sampling_rate_hz=44100,
-            apply_bandpass=True,
+            post_filter=self._post_filter(44100),
             add_noise_reverberant_tail=True,
             max_order=4,
         )
@@ -524,8 +557,8 @@ class TestRoomAcousticsModule:
         with pytest.raises(AssertionError):
             TabulatedDirectivity.from_polar_measurement(rir, [0, 1, 2])
 
-    @pytest.mark.parametrize("apply_bandpass", [False, True])
-    def test_generate_synthetic_rir_bands(self, apply_bandpass):
+    @pytest.mark.parametrize("with_filter", [False, True])
+    def test_generate_synthetic_rir_bands(self, with_filter):
         def generate(fs_hz, **kwargs):
             return dsp.room_acoustics.generate_synthetic_rir(
                 dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], 0.5),
@@ -534,7 +567,7 @@ class TestRoomAcousticsModule:
                 fs_hz,
                 0.3,
                 add_noise_reverberant_tail=True,
-                apply_bandpass=apply_bandpass,
+                post_filter=self._post_filter(fs_hz) if with_filter else None,
                 rng=0,
                 source_directivity=directivity,
                 **kwargs,

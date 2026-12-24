@@ -7,9 +7,9 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import NDArray
 
-from ..classes import Filter, ImpulseResponse, MultiBandSignal, Signal
+from ..classes import Filter, FilterBank, ImpulseResponse, MultiBandSignal, Signal
 from ..helpers.rng import RngLike, _get_rng
-from ..standard.enums import FilterPassType, IirDesignMethod
+from ..standard.enums import FilterBankMode
 from .directivity import Directivity, DirectivityType, _gain_tables
 from .octave_bands import _MAX_BANDS, _expand_bands, _join_bands, _split_bands
 from .rooms import ShoeboxRoom
@@ -30,7 +30,7 @@ def generate_synthetic_rir(
     sampling_rate_hz: int,
     total_length_seconds: float = 0.5,
     add_noise_reverberant_tail: bool = False,
-    apply_bandpass: bool = False,
+    post_filter: Filter | FilterBank | None = None,
     max_order: int | None = None,
     rng: RngLike = None,
     source_directivity: DirectivityType | None = None,
@@ -64,9 +64,11 @@ def generate_synthetic_rir(
     add_noise_reverberant_tail : bool, optional
         When `True`, decaying noise is added to the IR in order to model
         the late reflections of the room. Default: `True`.
-    apply_bandpass : bool, optional
-        When `True`, a bandpass filter is applied to signal in order to obtain
-        a realistic audio representation of the RIR. Default: `True`.
+    post_filter : Filter, FilterBank, None, optional
+        Filter for the finished RIR, for instance a high-pass against the excess
+        of low frequencies in this model or the response of a loudspeaker. The
+        filters of a filter bank are applied sequentially. Pass None to apply no
+        filter. Default: None.
     max_order : int, optional
         Limit for the order of the reflections in each direction. Pass `None`
         to regard all reflections that arrive within the total length.
@@ -109,6 +111,9 @@ def generate_synthetic_rir(
     """
     assert sampling_rate_hz is not None, "Sampling rate can not be None"
     assert type(room) is ShoeboxRoom, "Room must be of type ShoeboxRoom"
+    assert post_filter is None or post_filter.sampling_rate_hz == sampling_rate_hz, (
+        "Sampling rate of the filter does not match"
+    )
     source_position = np.asarray(source_position, dtype=np.float64)
     receiver_position = np.asarray(receiver_position, dtype=np.float64)
     assert room.check_if_in_room(source_position), (
@@ -160,27 +165,24 @@ def generate_synthetic_rir(
         rirs: list[Signal] = [
             ImpulseResponse(None, band, sampling_rate_hz) for band in bands.T
         ]
-        if apply_bandpass:
-            rirs = [_bandpass(r) for r in rirs]
+        if post_filter is not None:
+            rirs = [_apply_post_filter(r, post_filter) for r in rirs]
         return MultiBandSignal(rirs)
     rir = _join_bands(bands, sampling_rate_hz)
     rir_output = ImpulseResponse(None, rir, sampling_rate_hz)
+    if post_filter is None:
+        return rir_output
+    return _apply_post_filter(rir_output, post_filter)
 
-    return _bandpass(rir_output) if apply_bandpass else rir_output
 
-
-def _bandpass(rir: Signal) -> ImpulseResponse:
-    """Bandpass in order to have a realistic audio signal representation."""
-    f = Filter.iir_filter(
-        order=12,
-        frequency_hz=[20.0, (rir.sampling_rate_hz // 2) * 0.9],
-        filter_design_method=IirDesignMethod.Butterworth,
-        type_of_pass=FilterPassType.Bandpass,
-        sampling_rate_hz=rir.sampling_rate_hz,
-    )
-    return ImpulseResponse.from_time_data(
-        f.filter_signal(rir).time_data, rir.sampling_rate_hz
-    )
+def _apply_post_filter(
+    rir: Signal, post_filter: Filter | FilterBank
+) -> ImpulseResponse:
+    if isinstance(post_filter, FilterBank):
+        filtered = post_filter.filter_signal(rir, FilterBankMode.Sequential)
+    else:
+        filtered = post_filter.filter_signal(rir)
+    return ImpulseResponse.from_time_data(filtered.time_data, rir.sampling_rate_hz)
 
 
 def _generate_rir(

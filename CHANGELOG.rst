@@ -214,6 +214,8 @@ Misc
 
 Removed
 ~~~~~~~
+- `apply_bandpass` of `room_acoustics.generate_synthetic_rir` (breaking). Pass
+  any filter or filter bank as `post_filter` instead
 - `ShoeboxRoom.add_detailed_absorption` and the dictionary
   `ShoeboxRoom.detailed_absorption` (breaking). Use `set_wall_absorption` with
   `Wall` instead of the names of the walls, and `wall_absorption`
