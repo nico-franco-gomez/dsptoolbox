@@ -1369,3 +1369,49 @@ class TestRoomModeShapes:
         # Damping of all modes: 3 dB width of 2.2 / T60
         above = f[opposite > np.max(opposite) / np.sqrt(2)]
         assert above[-1] - above[0] == pytest.approx(2.2, abs=0.25)
+
+
+def test_descriptors_of_bands_regard_the_trimming_parameter():
+    rng = np.random.default_rng(0)
+    n = np.arange(48000)
+    x = rng.normal(0, 0.1, len(n)) * np.exp(-n / 3000)
+    ir = dsp.ImpulseResponse(None, x + rng.normal(0, 0.005, len(n)), 48000)
+    d50 = dsp.room_acoustics.RoomAcousticsDescriptor.D50
+    values = []
+    for trimming in (True, False):
+        expected = dsp.room_acoustics.descriptors(ir, d50, trimming)
+        bands = dsp.room_acoustics.descriptors(
+            dsp.MultiBandSignal([ir, ir]), d50, trimming
+        )
+        np.testing.assert_allclose(bands, [expected, expected])
+        values.append(expected[0])
+    assert values[0] != pytest.approx(values[1], rel=1e-3)
+
+
+@pytest.mark.parametrize("trimming", [True, False])
+def test_reverb_time_of_an_ir_that_starts_at_its_peak(trimming):
+    fs = 48000
+    x = 10 ** (-3 * np.arange(fs) / fs / 0.5)
+    rt, _ = dsp.room_acoustics.reverb_time(
+        dsp.ImpulseResponse(None, x, fs),
+        dsp.room_acoustics.ReverbTime.T20,
+        automatic_trimming=trimming,
+    )
+    assert rt[0] == pytest.approx(0.5, rel=1e-2)
+
+
+def test_reverb_time_uses_the_passed_start():
+    """The decay is 0.2 s in the first 100 ms and 1 s afterwards."""
+    fs = 8000
+    t = np.arange(2 * fs) / fs
+    level_db = np.where(t < 0.1, -300 * t, -30 - 60 * (t - 0.1))
+    x = 10 ** (level_db / 20)
+    ir = dsp.ImpulseResponse(None, x, fs)
+    mode = dsp.room_acoustics.ReverbTime.T20
+    start = int(0.1 * fs)
+    late, _ = dsp.room_acoustics.reverb_time(ir, mode, start, automatic_trimming=False)
+    assert late[0] == pytest.approx(1.0, rel=0.02)
+    late, _ = dsp.room_acoustics.reverb_time(
+        dsp.MultiBandSignal([ir, ir]), mode, start, automatic_trimming=False
+    )
+    np.testing.assert_allclose(late, 1.0, rtol=0.02)

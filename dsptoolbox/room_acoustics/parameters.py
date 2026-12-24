@@ -184,7 +184,7 @@ def descriptors(
         )
         desc = np.zeros((rir.number_of_bands, rir.number_of_channels))
         for ind, b in enumerate(rir):
-            desc[ind, :] = descriptors(b, descriptor=descriptor)
+            desc[ind, :] = descriptors(b, descriptor, automatic_trimming_rir)
     else:
         raise TypeError("RIR must be of type Signal or MultiBandSignal")
     return desc

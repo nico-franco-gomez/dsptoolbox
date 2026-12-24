@@ -221,10 +221,10 @@ def harmonic_distortion_analysis(
                 "Only single-channel IRs are supported"
             )
 
-        ir2 = ir.pop(0)
+        ir2 = ir[0].copy()
         ir2.spectrum_smoothing = smoothing
 
-        harm = ir
+        harm = ir[1:]
         n_harmonics = len(harm)
         if chirp_range_hz is None:
             chirp_range_hz = [0, ir2.sampling_rate_hz // 2]
@@ -242,10 +242,13 @@ def harmonic_distortion_analysis(
             ir, chirp_range_hz, chirp_length_s, n_harmonics, 0.01
         )
 
-        # Trim and window IR
-        ir2 = ir.copy()
-        start, stop, _ = _trim_ir(ir2.time_data[:, 0], ir.sampling_rate_hz, 10e-3)
-        ir2.time_data = ir2.time_data[start:stop]
+        # Trim and window IR. The deconvolution is circular: the samples before
+        # the impulse can be at the end
+        td = ir.time_data
+        offset = int(10e-3 * ir.sampling_rate_hz)
+        td = np.roll(td, offset - int(np.argmax(np.abs(td))), axis=0)
+        start, stop, _ = _trim_ir(td[:, 0], ir.sampling_rate_hz, 10e-3)
+        ir2 = ir.copy_with_new_time_data(td[start:stop])
         ir2 = window_ir(ir2, len(ir2), constant_percentage=0.9)[0]
         ir2.spectrum_smoothing = smoothing
 

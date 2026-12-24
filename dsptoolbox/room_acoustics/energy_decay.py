@@ -82,7 +82,7 @@ def _reverb(
     acoustical parameters. pp. 22.
 
     """
-    edc = _compute_energy_decay_curve(h, automatic_trimming, fs_hz)
+    edc = _compute_energy_decay_curve(h, automatic_trimming, fs_hz, ir_start)
     time_vector = np.arange(len(edc), dtype=np.float64) / fs_hz
 
     # Reverb
@@ -252,9 +252,10 @@ def _compute_energy_decay_curve(
     time_data: NDArray[np.float64],
     trim_automatically: bool,
     fs_hz: int,
+    start_index: int | None = None,
 ) -> NDArray[np.float64]:
-    """Get the energy decay curve. The start is found at -20 dB relative to
-    peak according to DIN EN ISO 3382. A noise correction term according to [1]
+    """Get the energy decay curve. If no start is passed, it is found at -20 dB
+    relative to peak according to DIN EN ISO 3382. A noise correction term according to [1]
     is applied, and the compensation energy for a truncated IR according to [2]
     is also regarded.
 
@@ -279,24 +280,34 @@ def _compute_energy_decay_curve(
         stopping_index = len(time_data)
 
     # Find start
-    start_index = _find_ir_start(time_data)
+    detected_start_index = _find_ir_start(time_data)
+    if start_index is None:
+        start_index = detected_start_index
+    assert 0 <= start_index < stopping_index, "Start of the IR is not valid"
 
     # Get noise estimation
     if stopping_index != len(time_data):
         # Either from the end
         noise_power = np.var(time_data[stopping_index:])
-    else:
+    elif min(start_index, detected_start_index) > 0:
         # Assume there is no noise in the end, take at least until the start
-        noise_power = np.var(time_data[:start_index])
+        noise_power = np.var(time_data[: min(start_index, detected_start_index)])
+    else:
+        noise_power = 0.0
 
     signal_power = time_data[start_index:stopping_index] ** 2.0
 
     # Use only half of the dynamic range for the linear fitting
-    dynamic_range_db = (to_db(np.max(signal_power) / noise_power, False)) / 2.0
+    dynamic_range_db = (
+        to_db(np.max(signal_power) / noise_power, False) / 2.0
+        if noise_power > 0.0
+        else np.inf
+    )
 
     # Find compensation energy according to [2]
     signal_db = to_db(time_smoothing(signal_power, fs_hz, 20e-3), False)
-    start_index_int = np.where(dynamic_range_db + np.min(signal_db) > signal_db)[0][0]
+    in_fit_range = np.where(dynamic_range_db + np.min(signal_db) > signal_db)[0]
+    start_index_int = in_fit_range[0] if len(in_fit_range) > 0 else len(signal_db)
     time_vector = np.arange(len(signal_power), dtype=np.float64) / fs_hz
     start_index_int = min(start_index_int, len(signal_db) - 2)
     slope, intercept, _ = _fit_line(

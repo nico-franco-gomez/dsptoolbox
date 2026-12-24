@@ -265,6 +265,22 @@ Bugfix
   to 1.55)
 - `Signal` accepts a single sample. `Signal.activity_detector` failed when the
   noise was only one sample long or empty
+- `transfer_functions.min_phase_ir` and `transfer_functions.minimum_phase` failed
+  or returned the square root of the magnitude with `use_real_cepstrum=False`
+- `transfer_functions.group_delay` with `remove_ir_latency=True` failed for the
+  analytic computation. Both computations now remove the latency relative to the
+  minimum-phase equivalent
+- `transfer_functions.window_centered_ir` returned wrong start positions when the
+  peak was after the half of the window. Some combinations of lengths failed or
+  returned only zeros
+- `transfer_functions.harmonic_distortion_analysis` does not modify a passed list
+  of IRs. For a whole IR, the level of the fundamental was too low by about 6 %
+  (and `thd_percent` too high), since the samples before the impulse, at the end
+  of a deconvolved IR, were left out
+- `room_acoustics.reverb_time` ignored `ir_start`, and failed for IRs that start at
+  their peak
+- `room_acoustics.descriptors` ignored `automatic_trimming_rir` for a
+  `MultiBandSignal`
 
 Misc
 ~~~~

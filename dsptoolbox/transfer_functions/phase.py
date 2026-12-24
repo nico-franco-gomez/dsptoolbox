@@ -12,6 +12,7 @@ from ..classes import ImpulseResponse, Signal, Spectrum
 from ..classes.filter_helpers import _group_delay_filter
 from ..helpers.minimum_phase import (
     _get_minimum_phase_spectrum_from_real_cepstrum,
+    _latency_to_minimum_phase,
     _min_phase_ir_from_real_cepstrum,
     _remove_ir_latency_from_phase_min_phase,
 )
@@ -207,17 +208,16 @@ def min_phase_ir(
     alpha: float = 1.0,
 ) -> ImpulseResponse:
     """Returns same IR with minimum phase. Two methods are available for
-    computing the minimum phase version of the IR: `'real cepstrum'` (using
-    filtering the real-cepstral domain) and `'equiripple'` (for
-    symmetric IR, uses `scipy.signal.minimum_phase`).
+    computing the minimum phase version of the IR: filtering in the
+    real-cepstral domain or `scipy.signal.minimum_phase` (homomorphic method).
 
     Parameters
     ----------
     sig : `ImpulseResponse`
         IR for which to compute minimum phase IR.
     use_real_cepstrum : bool, optional
-        Set to True for general cases. If the IR is symmetric (like a
-        linear-phase filter), False is recommended. Default: True.
+        When `False`, `scipy.signal.minimum_phase` is used. Both methods
+        retain the magnitude response. Default: True.
     padding_factor : int, optional
         Zero-padding to a length corresponding to
         `current_length * padding_factor` can be done, in order to avoid time
@@ -263,8 +263,11 @@ def min_phase_ir(
         )
         for ch in range(new_time_data.shape[1]):
             new_time_data[:, ch] = min_phase_scipy(
-                sig.time_data[:, ch], method="hilbert", n_fft=length_fft
-            )[: new_time_data.shape[0]]
+                new_time_data[:, ch],
+                method="homomorphic",
+                n_fft=length_fft,
+                half=False,
+            )
 
     if alpha != 1.0:
         new_time_data *= (alpha ** (-np.arange(new_time_data.shape[0])))[:, None]
@@ -305,6 +308,11 @@ def group_delay(
         Matrix containing group delays in seconds with shape (gd, channel).
 
     """
+    if remove_ir_latency:
+        assert type(signal) is ImpulseResponse, (
+            "This is only valid for an impulse response"
+        )
+
     length_time_signal = (
         next_fast_length_fft(signal.time_data.shape[0] * 8, True)
         if remove_ir_latency
@@ -317,22 +325,19 @@ def group_delay(
         sp = rfft_scipy(td, axis=0)
 
         if remove_ir_latency:
-            assert type(signal) is ImpulseResponse, (
-                "This is only valid for an impulse response"
-            )
             sp = _remove_ir_latency_from_phase_min_phase(
-                f, np.angle(sp), signal.time_data, signal.sampling_rate_hz, 1
+                f, np.angle(sp), signal.time_data, signal.sampling_rate_hz, 8
             )
         group_delays = _group_delay_direct(sp, f[1] - f[0])
     else:
         group_delays = np.zeros((length_time_signal // 2 + 1, td.shape[1]))
         for n in range(signal.number_of_channels):
-            b = td[:, n]
-            if remove_ir_latency:
-                b = b[max(int(np.argmax(np.abs(b))) - 1, 0) :]
-            a = [1]
             _, group_delays[:, n] = _group_delay_filter(
-                [b, a], len(f), signal.sampling_rate_hz
+                [td[:, n], [1]], len(f), signal.sampling_rate_hz
+            )
+        if remove_ir_latency:
+            group_delays -= (
+                _latency_to_minimum_phase(signal.time_data, 8) / signal.sampling_rate_hz
             )
 
     if smoothing != 0:
@@ -348,16 +353,15 @@ def minimum_phase(
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Gives back a matrix containing the minimum phase signal for each
     channel. Two methods are available for computing the minimum phase of a
-    system: `'real cepstrum'` (windowing in the cepstral domain) or
-    `'equiripple'` (for symmetric IR's, uses `scipy.signal.minimum_phase`).
+    system: windowing in the cepstral domain or
+    `scipy.signal.minimum_phase` (homomorphic method).
 
     Parameters
     ----------
     signal : `Signal`
         IR for which to compute the minimum phase.
     use_real_cepstrum : bool, optional
-        Set to True for general cases. If the IR is symmetric (like a
-        linear-phase filter), False is recommended. Default: True.
+        When `False`, `scipy.signal.minimum_phase` is used. Default: True.
     padding_factor : int, optional
         Zero-padding to a length corresponding to at least
         `current_length * padding_factor` can be done in order to avoid time
@@ -381,12 +385,11 @@ def minimum_phase(
         for n in range(signal.number_of_channels):
             temp = min_phase_scipy(
                 signal.time_data[:, n],
-                method="hilbert",
+                method="homomorphic",
                 n_fft=padding_factor * len(signal),
+                half=False,
             )
-            min_phases[:, n] = np.angle(
-                np.fft.rfft(_pad_trim(temp, signal.time_data.shape[0]))
-            )
+            min_phases[:, n] = np.angle(np.fft.rfft(temp))
     else:
         sp = _get_minimum_phase_spectrum_from_real_cepstrum(
             signal.time_data, padding_factor

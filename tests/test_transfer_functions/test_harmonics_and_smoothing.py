@@ -160,3 +160,30 @@ def test_harmonic_levels_of_a_polynomial():
         assert level("2", f_hz) == pytest.approx(second, rel=0.02)
         assert level("3", f_hz) == pytest.approx(third, rel=0.02)
         assert level("thd", f_hz) == pytest.approx(np.hypot(second, third), rel=0.02)
+
+
+def test_level_of_the_fundamental_for_a_linear_system():
+    """The samples before the impulse are at the end of the deconvolved IR."""
+    fs, f_range = 24000, (50.0, 10000.0)
+    chirp, duration = dsp.generators.sync_log_chirp(
+        fs, f_range, 3.0, -6.0, fade=dsp.FadeType.NoFade, padding_end_seconds=0.5
+    )
+    ir = dsp.transfer_functions.spectral_deconvolve(chirp, chirp, f_range)
+    result = dsp.transfer_functions.harmonic_distortion_analysis(
+        ir, list(f_range), duration, 2, smoothing=0, generate_plot=False
+    )
+    f = result["1"].frequency_vector_hz
+    level = np.abs(result["1"].spectral_data[(f > 200) & (f < 8000), 0])
+    np.testing.assert_allclose(level, 1.0, atol=0.01)
+
+
+def test_distortion_analysis_does_not_modify_a_list_of_irs():
+    rng = np.random.default_rng(0)
+    data = [rng.normal(0, 0.1, (2000, 1)) for _ in range(3)]
+    irs = [dsp.ImpulseResponse(None, d, 48000) for d in data]
+    smoothing = irs[0].spectrum_smoothing
+    dsp.transfer_functions.harmonic_distortion_analysis(irs, generate_plot=False)
+    assert len(irs) == 3
+    assert irs[0].spectrum_smoothing == smoothing
+    for ir, d in zip(irs, data, strict=True):
+        np.testing.assert_array_equal(ir.time_data, d)

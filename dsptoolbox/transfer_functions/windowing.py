@@ -140,57 +140,31 @@ def _window_this_ir(
         Windowed vector.
     w : NDArray[np.float64]
         Generated window.
-    ind_low_td : int
-        Sample position of the start.
+    start : int
+        Position of the first sample of the window in the original vector. It
+        is negative if zeros were added before the vector.
 
     """
+    original_length = len(vec)
     peak_ind = int(np.argmax(np.abs(vec)))
     half_length = total_length // 2
-    centered_impulse_and_even = peak_ind + half_length == len(vec) and len(vec) % 2 == 0
 
-    # If Peak is in the second half
+    # If the peak is after the half of the window, everything is mirrored
     flipping = peak_ind > half_length
     if flipping:
         vec = vec[::-1]
-        peak_ind = len(vec) - peak_ind - 1
+        peak_ind = original_length - peak_ind - 1
 
+    # The window is centered at the peak. Its first samples are left out when
+    # they lie before the vector
     w = get_window(window_type.to_scipy_format(), half_length * 2 + 1, False)
+    start = max(peak_ind - half_length, 0)
+    w = _pad_trim(w[max(half_length - peak_ind, 0) :], total_length)
+    td = _pad_trim(vec[start:], total_length) * w
 
-    # Define start index for time data and window
-    if peak_ind - half_length < 0:
-        ind_low_td = 0
-        ind_low_w = half_length - peak_ind
-    else:
-        ind_low_td = peak_ind - half_length
-        ind_low_w = 0
-
-    # Pad vector if necessary
-    if total_length - ind_low_td > len(vec):
-        vec = np.pad(vec, ((0, total_length + ind_low_td - len(vec))))
-
-    # Get second half
-    if peak_ind + half_length + 1 > len(vec) and not centered_impulse_and_even:
-        ind_up_td = len(vec)
-        ind_up_w = peak_ind + half_length + 1 - len(vec)
-    else:
-        ind_up_td = peak_ind + half_length + 1
-        ind_up_w = len(w) - (1 if centered_impulse_and_even else 0)
-
-    # Get time data and window
-    w = w[ind_low_w:ind_up_w]
-    td = vec[ind_low_td:ind_up_td] * w
-
-    # Final length adaptation (ensure length)
-    if len(td) != total_length:
-        td = _pad_trim(td, total_length)
-        w = _pad_trim(w, total_length)
-
-    # Flip back if needed
     if flipping:
-        td = td[::-1]
-        w = w[::-1]
-
-    return td, w, ind_low_td
+        return td[::-1], w[::-1], original_length - start - total_length
+    return td, w, start
 
 
 def _trim_ir(
@@ -550,7 +524,8 @@ def window_centered_ir(
         Windowed signal. The used window is also saved under `new_sig.window`.
     start_positions_samples : NDArray
         This array contains the position index of the start of the IR in
-        each channel of the original IR.
+        each channel of the original IR. It is negative if zeros had to be
+        added before the IR.
 
     Notes
     -----

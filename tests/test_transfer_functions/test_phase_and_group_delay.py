@@ -308,3 +308,36 @@ class TestKnownSystems:
         _, h = scipy.signal.freqz(self.b, 1.0, f, fs=self.fs)
         np.testing.assert_allclose(phase[:, 0], np.angle(h), atol=1e-9)
         np.testing.assert_allclose(phase[:, 1], 0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize("analytic", [True, False])
+def test_group_delay_without_latency_of_a_delayed_minimum_phase_system(analytic):
+    """Without the latency, the group delay of the system itself is left."""
+    fs = 8000
+    # One zero at 0.5: minimum phase, group delay by theory
+    x = np.zeros(400)
+    x[100:102] = [1.0, -0.5]
+    f, gd = dsp.transfer_functions.group_delay(
+        dsp.ImpulseResponse(None, x, fs), analytic, remove_ir_latency=True
+    )
+    c = np.cos(2 * np.pi * f / fs)
+    expected = (0.25 - 0.5 * c) / (1.25 - c) / fs
+    np.testing.assert_allclose(gd[1:-1, 0], expected[1:-1], atol=0.01 / fs)
+
+
+@pytest.mark.parametrize("alpha", [1.0, 1 - 1e-4])
+def test_minimum_phase_with_scipy_equals_the_real_cepstrum(alpha):
+    tf = dsp.transfer_functions
+    # Zeros at 0.5 and 2: the latter is reflected to 0.5
+    x = np.zeros((400, 1))
+    x[50:53, 0] = np.convolve([1.0, -0.5], [1.0, -2.0])
+    ir = dsp.ImpulseResponse(None, x, 8000)
+    expected = np.zeros(400)
+    expected[:3] = 2 * np.convolve([1.0, -0.5], [1.0, -0.5])
+    for use_real_cepstrum in (True, False):
+        y = tf.min_phase_ir(ir, use_real_cepstrum, alpha=alpha).time_data[:, 0]
+        # The scaling with alpha changes the reflected zero and the level slightly
+        np.testing.assert_allclose(y, expected, atol=1e-5 if alpha == 1 else 0.02)
+        f, phase = tf.minimum_phase(ir, use_real_cepstrum)
+        theory = np.angle(2 * (1 - 0.5 * np.exp(-2j * np.pi * f / 8000)) ** 2)
+        np.testing.assert_allclose(phase[1:-1, 0], theory[1:-1], atol=1e-5)
