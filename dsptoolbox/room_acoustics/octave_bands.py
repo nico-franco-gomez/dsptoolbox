@@ -47,13 +47,36 @@ def _join_bands(
         Signal with shape (time sample).
 
     """
-    crossovers_hz = _center_frequencies(bands.shape[1] - 1) * 2**0.5
-    crossovers_hz = crossovers_hz[crossovers_hz < sampling_rate_hz / 2]
-    # Zero-phase Linkwitz-Riley crossovers (a Butterworth filter forwards and
-    # backwards) from the highest band downwards. The high-pass of such a
-    # crossover is what the low-pass leaves
-    output = bands[:, len(crossovers_hz)]
-    for ind in reversed(range(len(crossovers_hz))):
-        low = butter(6, crossovers_hz[ind], fs=sampling_rate_hz, output="sos")
-        output = output + sosfiltfilt(low, bands[:, ind] - output)
+    # From the highest band downwards. The high-pass of each crossover is what
+    # the low-pass leaves
+    lowpasses = _crossover_lowpasses(bands.shape[1], sampling_rate_hz)
+    output = bands[:, len(lowpasses)]
+    for ind in reversed(range(len(lowpasses))):
+        output = output + sosfiltfilt(lowpasses[ind], bands[:, ind] - output)
     return output
+
+
+def _split_bands(
+    bands: NDArray[np.float64], sampling_rate_hz: int
+) -> NDArray[np.float64]:
+    """As `_join_bands`, but without adding up the bands. The output has the
+    shape (time sample, band) without the bands above the Nyquist frequency."""
+    lowpasses = _crossover_lowpasses(bands.shape[1], sampling_rate_hz)
+    output = bands[:, : len(lowpasses) + 1].copy()
+    for ind in reversed(range(len(lowpasses))):
+        low = sosfiltfilt(lowpasses[ind], output[:, ind:], axis=0)
+        output[:, ind] = low[:, 0]
+        output[:, ind + 1 :] -= low[:, 1:]
+    return output
+
+
+def _crossover_lowpasses(
+    number_of_bands: int, sampling_rate_hz: int
+) -> list[NDArray[np.float64]]:
+    """Low-passes (second-order sections) between the bands. Applied forwards and
+    backwards, they are those of zero-phase Linkwitz-Riley crossovers."""
+    crossovers_hz = _center_frequencies(number_of_bands - 1) * 2**0.5
+    return [
+        butter(6, f, fs=sampling_rate_hz, output="sos")
+        for f in crossovers_hz[crossovers_hz < sampling_rate_hz / 2]
+    ]

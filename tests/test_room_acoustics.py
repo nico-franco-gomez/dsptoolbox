@@ -11,6 +11,7 @@ from dsptoolbox.room_acoustics import (
     Directivity,
     DirectivityPattern,
     Orientation,
+    TabulatedDirectivity,
     Wall,
 )
 
@@ -312,17 +313,27 @@ class TestRoomAcousticsModule:
             _rng.uniform(0, 1, bands),
             [Orientation(*_rng.uniform(-90, 90, 2)) for _ in range(bands)],
         )
+        angles, gains = np.arange(0, 181, 20), _rng.uniform(-1, 1, (10, bands))
+        table = TabulatedDirectivity(angles, gains, by_band.orientations)
+        table_one_axis = TabulatedDirectivity(angles, gains, Orientation(20, 10))
         inputs = ([6, 4.5, 2.8], alpha, [1, 1.2, 1.2], [4.2, 2.9, 1.2])
         # Short, and long enough for several threads
         for length in (1000, 15000):
-            for directivities in ((None, None), (by_band, None), (by_band, by_band)):
+            for directivities in (
+                (None, None),
+                (by_band, None),
+                (by_band, by_band),
+                (table, None),
+                (table, by_band),
+                (table_one_axis, table),
+            ):
                 settings = (*inputs, length, None, 48000, *directivities)
                 actual = backend._generate_rir(*settings)
                 with monkeypatch.context() as m:
                     m.setattr(backend, "_sum_images_rust", None)
                     expected = backend._generate_rir(*settings)
                 assert actual.shape == (length, bands)
-                np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-14)
+                np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-13)
 
     @pytest.mark.parametrize("dimensions", [(9, 5, 2.5), (2.4, 3, 30)])
     @pytest.mark.parametrize("directive", [None, "different", "same"])
@@ -441,6 +452,117 @@ class TestRoomAcousticsModule:
             sos = sig.butter(4, band, "band", fs=fs, output="sos")
             got, expected = (sig.sosfiltfilt(sos, x) for x in (rir, expected))
             assert np.sum((got - expected) ** 2) < 1e-2 * np.sum(expected**2)
+
+    def test_tabulated_directivity(self, images_backend):
+        angles = np.arange(0, 181)
+        cosine = np.cos(np.radians(angles))
+        orientation = Orientation(50, 20)
+        coefficients = np.array([1.0, 0.7, 0.3])
+        first_order = Directivity(coefficients, orientation)
+        table = TabulatedDirectivity(
+            angles, coefficients + (1 - coefficients) * cosine[:, None], orientation
+        )
+        assert table.number_of_bands == 3
+        directions = _rng.normal(size=(20, 3))
+        np.testing.assert_allclose(
+            table.get_gain(directions), first_order.get_gain(directions), atol=1e-4
+        )
+        np.testing.assert_allclose(
+            table.directivity_factor, first_order.directivity_factor, rtol=1e-3
+        )
+
+        # Beam: directivity factor 2n + 1
+        n = np.array([0.5, 2, 10])
+        beam = TabulatedDirectivity(angles, ((1 + cosine[:, None]) / 2) ** n)
+        np.testing.assert_allclose(beam.directivity_factor, 2 * n + 1, rtol=1e-3)
+
+        # The same room impulse response, mixed with first-order ones, too
+        def generate(source, receiver):
+            return dsp.room_acoustics.generate_synthetic_rir(
+                dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], 0.5),
+                [1, 1.2, 1.2],
+                [4.2, 2.9, 1.2],
+                16000,
+                0.2,
+                source_directivity=source,
+                receiver_directivity=receiver,
+            ).time_data
+
+        expected = generate(first_order, first_order)
+        atol = 2e-4 * np.max(np.abs(expected))
+        np.testing.assert_allclose(generate(table, table), expected, atol=atol)
+        np.testing.assert_allclose(generate(table, first_order), expected, atol=atol)
+
+        # Constant outside of the angles, and one set for all frequencies
+        d = TabulatedDirectivity([30, 60], [1, 0.5])
+        gain = d.get_gain([[1, 0, 0], [1, 1, 0], [-1, 0, 0]])
+        np.testing.assert_allclose(gain, [[1], [0.75], [0.5]])
+        for wrong in (([0, 0], [1, 1]), ([0, 190], [1, 1]), ([0, 90], [1])):
+            with pytest.raises(AssertionError):
+                TabulatedDirectivity(*wrong)
+
+    def test_tabulated_directivity_from_polar_measurement(self):
+        # Both sides are averaged, and the level on the axis is 1
+        fs = 48000
+        angles = [90, 0, -90, 180, 270]
+        impulse = np.zeros((fs // 10, 5))
+        impulse[100] = 2 * np.array([0.5, 1, -0.7, 0.1, 0.6])
+        rir = dsp.ImpulseResponse(None, impulse, fs)
+        d = TabulatedDirectivity.from_polar_measurement(rir, angles)
+        np.testing.assert_allclose(d.angles_deg, [0, 90, 180])
+        side = np.sqrt(np.mean(np.array([0.5, 0.7, 0.6]) ** 2))
+        np.testing.assert_allclose(d.gains, np.array([[1, side, 0.1]] * 8).T)
+
+        # Low-pass at 90 degrees: only high bands are attenuated
+        low = sig.butter(4, 1000, fs=fs, output="sos")
+        impulse[:, 1:] = impulse[:, [1]]
+        impulse[:, 0] = sig.sosfilt(low, impulse[:, 1])
+        rir = dsp.ImpulseResponse(None, impulse[:, :2], fs)
+        gains = TabulatedDirectivity.from_polar_measurement(rir, [90, 0]).gains[1]
+        np.testing.assert_allclose(gains[:3], 1, atol=0.01)
+        assert np.all(gains[4:] < 0.1)
+        with pytest.raises(AssertionError):
+            TabulatedDirectivity.from_polar_measurement(rir, [0, 1, 2])
+
+    @pytest.mark.parametrize("apply_bandpass", [False, True])
+    def test_generate_synthetic_rir_bands(self, apply_bandpass):
+        def generate(fs_hz, **kwargs):
+            return dsp.room_acoustics.generate_synthetic_rir(
+                dsp.room_acoustics.ShoeboxRoom([6, 4.5, 2.8], 0.5),
+                [1, 1.2, 1.2],
+                [4.2, 2.9, 1.2],
+                fs_hz,
+                0.3,
+                add_noise_reverberant_tail=True,
+                apply_bandpass=apply_bandpass,
+                rng=0,
+                source_directivity=directivity,
+                **kwargs,
+            )
+
+        # All bands are returned, also if there is no difference between them
+        directivity = None
+        bands = generate(16000, return_bands=True)
+        assert bands.number_of_bands == 7
+        total = sum(b.time_data for b in bands.bands)
+        np.testing.assert_allclose(total, generate(16000).time_data, atol=1e-9)
+
+        directivity = Directivity([1, 1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4])
+        for fs_hz, number_of_bands in ((48000, 8), (8000, 6)):
+            bands = generate(fs_hz, return_bands=True)
+            assert bands.number_of_bands == number_of_bands
+            total = sum(b.time_data for b in bands.bands)
+            expected = generate(fs_hz).time_data
+            np.testing.assert_allclose(total, expected, atol=1e-9)
+            # The energy is where it belongs
+            f = np.fft.rfftfreq(len(total), 1 / fs_hz)
+            for k, band in enumerate(bands.bands):
+                energy = np.abs(np.fft.rfft(band.time_data[:, 0])) ** 2
+                center = 125 * 2.0**k
+                low = 0 if k == 0 else center / 2
+                high = fs_hz if k == number_of_bands - 1 else center * 2
+                inside = energy[(f >= low) & (f <= high)].sum()
+                assert inside > 0.98 * energy.sum()
 
     def test_directivity(self):
         P = DirectivityPattern

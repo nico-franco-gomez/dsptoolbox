@@ -1,8 +1,8 @@
 use std::array::from_fn;
 use std::f64::consts::PI;
 
-use ndarray::{Array2, ArrayView2};
-use numpy::{PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use ndarray::{Array2, ArrayView2, ArrayView3};
+use numpy::{PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -25,9 +25,45 @@ struct Axis<const B: usize, const D: usize> {
     projections: Vec<[[f64; B]; D]>,
 }
 
+/// Gains of a directivity over the cosine of the angle, from -1 to 1.
+struct Table<const B: usize> {
+    gains: Vec<[f64; B]>,
+    /// The orientation is the same for all bands.
+    one_orientation: bool,
+}
+
+impl<const B: usize> Table<B> {
+    /// Linear interpolation: index and weight of the next value.
+    #[inline(always)]
+    fn position(&self, cosine: f64) -> (usize, f64) {
+        let last = self.gains.len() - 1;
+        let position = ((cosine + 1.0) * 0.5 * last as f64).clamp(0.0, last as f64);
+        let index = (position as usize).min(last - 1);
+        (index, position - index as f64)
+    }
+
+    #[inline(always)]
+    fn apply(&self, cosines: &[f64; B], gain: &mut [f64; B]) {
+        if self.one_orientation {
+            let (index, weight) = self.position(cosines[0]);
+            let (low, high) = (&self.gains[index], &self.gains[index + 1]);
+            for b in 0..B {
+                gain[b] *= low[b] + weight * (high[b] - low[b]);
+            }
+            return;
+        }
+        for b in 0..B {
+            let (index, weight) = self.position(cosines[b]);
+            let low = self.gains[index][b];
+            gain[b] *= low + weight * (self.gains[index + 1][b] - low);
+        }
+    }
+}
+
 struct Images<const B: usize, const D: usize> {
     axes: [Axis<B, D>; 3],
     coefficients: [[f64; B]; D],
+    tables: Option<[Table<B>; D]>,
     radius: f64,
     samples_per_meter: f64,
     length_samples: usize,
@@ -69,10 +105,19 @@ impl<const B: usize, const D: usize> Images<B, D> {
                         continue;
                     };
                     let mut gain: [f64; B] = from_fn(|b| gain_xy[b] * third.gains[k][b] * inverse);
-                    for d in 0..D {
-                        for b in 0..B {
-                            gain[b] *= self.coefficients[d][b]
-                                + (projection_xy[d][b] + third.projections[k][d][b]) * inverse;
+                    if let Some(tables) = &self.tables {
+                        for d in 0..D {
+                            let cosines: [f64; B] = from_fn(|b| {
+                                (projection_xy[d][b] + third.projections[k][d][b]) * inverse
+                            });
+                            tables[d].apply(&cosines, &mut gain);
+                        }
+                    } else {
+                        for d in 0..D {
+                            for b in 0..B {
+                                gain[b] *= self.coefficients[d][b]
+                                    + (projection_xy[d][b] + third.projections[k][d][b]) * inverse;
+                            }
                         }
                     }
                     for b in 0..B {
@@ -113,6 +158,7 @@ struct Inputs<'a> {
     gains: [ArrayView2<'a, f64>; 3],
     projections: Vec<[ArrayView2<'a, f64>; 3]>,
     coefficients: ArrayView2<'a, f64>,
+    tables: Option<ArrayView3<'a, f64>>,
     radius: f64,
     samples_per_meter: f64,
     length_samples: usize,
@@ -133,6 +179,20 @@ fn run<const B: usize, const D: usize>(py: Python<'_>, inputs: Inputs<'_>) -> Ar
             }
         }),
         coefficients: from_fn(|d| row(&inputs.coefficients, d)),
+        tables: inputs.tables.map(|tables| {
+            from_fn(|d| {
+                let table = tables.index_axis(ndarray::Axis(0), d);
+                Table {
+                    gains: (0..table.nrows()).map(|i| row(&table, i)).collect(),
+                    one_orientation: inputs.projections[d].iter().all(|projection| {
+                        projection
+                            .rows()
+                            .into_iter()
+                            .all(|p| p.iter().all(|value| *value == p[0]))
+                    }),
+                }
+            })
+        }),
         radius: inputs.radius,
         samples_per_meter: inputs.samples_per_meter,
         length_samples: inputs.length_samples,
@@ -156,6 +216,7 @@ fn sum_image_sources<'py>(
     gains: Vec<PyReadonlyArray2<'py, f64>>,
     projections: Vec<Vec<PyReadonlyArray2<'py, f64>>>,
     coefficients: PyReadonlyArray2<'py, f64>,
+    tables: Option<PyReadonlyArray3<'py, f64>>,
     radius: f64,
     samples_per_meter: f64,
     length_samples: usize,
@@ -172,6 +233,7 @@ fn sum_image_sources<'py>(
         .map(|p| three(p.iter().map(|axis| axis.as_array()).collect()))
         .collect::<PyResult<Vec<_>>>()?;
     let coefficients = coefficients.as_array();
+    let tables = tables.as_ref().map(|t| t.as_array());
 
     let bands = gains[0].ncols();
     if bands == 0 || bands > MAX_BANDS {
@@ -183,7 +245,11 @@ fn sum_image_sources<'py>(
     let consistent = (0..3).all(|axis| {
         let shape = (coordinates[axis].len(), bands);
         gains[axis].dim() == shape && projections.iter().all(|p| p[axis].dim() == shape)
-    }) && coefficients.dim() == (directivities, bands);
+    }) && coefficients.dim() == (directivities, bands)
+        && tables.is_none_or(|t| {
+            let (first, cosines, last) = t.dim();
+            (first, last) == (directivities, bands) && cosines > 1
+        });
     if !consistent {
         return Err(PyValueError::new_err("shapes of the arrays do not match"));
     }
@@ -193,6 +259,7 @@ fn sum_image_sources<'py>(
         gains,
         projections,
         coefficients,
+        tables,
         radius,
         samples_per_meter,
         length_samples,

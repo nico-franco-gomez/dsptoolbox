@@ -12,7 +12,7 @@ Here are contained some functions that are related to room acoustics.
   `generate_synthetic_rir`.
 - `Wall`, `AbsorptionMaterial`, `WallAbsorption`: absorption of the walls of a
   room, from materials or coefficients in octave bands.
-- `Directivity`, `DirectivityPattern`, `Orientation`: directivity of sources and
+- `Directivity`, `TabulatedDirectivity`, `DirectivityPattern`, `Orientation`: directivity of sources and
   receivers.
 
 Modal analysis:
@@ -33,7 +33,7 @@ Modal analysis:
 """
 
 from .absorption import AbsorptionMaterial, WallAbsorption
-from .directivity import Directivity, Orientation
+from .directivity import Directivity, Orientation, TabulatedDirectivity
 from .energy_decay import reverb_time
 from .enums import DirectivityPattern, ReverbTime, RoomAcousticsDescriptor, Wall
 from .image_sources import generate_synthetic_rir
@@ -75,6 +75,7 @@ __all__ = [
     "AbsorptionMaterial",
     "WallAbsorption",
     "Directivity",
+    "TabulatedDirectivity",
     "DirectivityPattern",
     "Orientation",
     "descriptors",

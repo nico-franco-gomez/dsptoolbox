@@ -7,11 +7,11 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import NDArray
 
-from ..classes import Filter, ImpulseResponse
+from ..classes import Filter, ImpulseResponse, MultiBandSignal, Signal
 from ..helpers.rng import RngLike, _get_rng
 from ..standard.enums import FilterPassType, IirDesignMethod
-from .directivity import Directivity
-from .octave_bands import _expand_bands, _join_bands
+from .directivity import Directivity, DirectivityType, _gain_tables
+from .octave_bands import _MAX_BANDS, _expand_bands, _join_bands, _split_bands
 from .rooms import ShoeboxRoom
 
 _sum_images_rust: Callable | None
@@ -33,9 +33,10 @@ def generate_synthetic_rir(
     apply_bandpass: bool = False,
     max_order: int | None = None,
     rng: RngLike = None,
-    source_directivity: Directivity | None = None,
-    receiver_directivity: Directivity | None = None,
-) -> ImpulseResponse:
+    source_directivity: DirectivityType | None = None,
+    receiver_directivity: DirectivityType | None = None,
+    return_bands: bool = False,
+) -> ImpulseResponse | MultiBandSignal:
     """This function returns a synthetized RIR in a shoebox-room using the
     image source model. The implementation is based on Brinkmann,
     et al. See References for limitations and advantages of this method.
@@ -75,18 +76,24 @@ def generate_synthetic_rir(
         `add_noise_reverberant_tail=True`, so that the output can be
         reproduced. Pass None to use a new, unpredictably seeded generator.
         Default: None.
-    source_directivity : Directivity, None, optional
+    source_directivity : Directivity, TabulatedDirectivity, None, optional
         Directivity and orientation of the source. The level of the direct sound
         on its axis is the one of an omnidirectional source. Pass None for an
         omnidirectional source. Default: None.
-    receiver_directivity : Directivity, None, optional
+    receiver_directivity : Directivity, TabulatedDirectivity, None, optional
         Directivity and orientation of the receiver. Pass None for an
         omnidirectional receiver. Default: None.
+    return_bands : bool, optional
+        When `True`, the contribution of each octave band to the RIR is returned.
+        Default: `False`.
 
     Returns
     -------
-    rir : `ImpulseResponse`
-        Newly generated RIR.
+    rir : `ImpulseResponse` or `MultiBandSignal`
+        Newly generated RIR. With `return_bands=True`, a multi-band signal with
+        one impulse response for each octave band from 125 Hz up to 16 kHz or
+        the Nyquist frequency. Their sum is the RIR. The lowest band contains
+        everything below it.
 
     References
     ----------
@@ -148,24 +155,32 @@ def generate_synthetic_rir(
                 band, start, t60_band, sampling_rate_hz, generator
             )
 
+    if return_bands:
+        bands = _split_bands(_expand_bands(bands, _MAX_BANDS), sampling_rate_hz)
+        rirs: list[Signal] = [
+            ImpulseResponse(None, band, sampling_rate_hz) for band in bands.T
+        ]
+        if apply_bandpass:
+            rirs = [_bandpass(r) for r in rirs]
+        return MultiBandSignal(rirs)
     rir = _join_bands(bands, sampling_rate_hz)
     rir_output = ImpulseResponse(None, rir, sampling_rate_hz)
 
-    # Bandpass signal in order to have a realistic audio signal representation
-    if apply_bandpass:
-        f = Filter.iir_filter(
-            order=12,
-            frequency_hz=[20.0, (sampling_rate_hz // 2) * 0.9],
-            filter_design_method=IirDesignMethod.Butterworth,
-            type_of_pass=FilterPassType.Bandpass,
-            sampling_rate_hz=sampling_rate_hz,
-        )
-        filtered_rir = f.filter_signal(rir_output)
-        rir_output = ImpulseResponse.from_time_data(
-            filtered_rir.time_data, sampling_rate_hz
-        )
+    return _bandpass(rir_output) if apply_bandpass else rir_output
 
-    return rir_output
+
+def _bandpass(rir: Signal) -> ImpulseResponse:
+    """Bandpass in order to have a realistic audio signal representation."""
+    f = Filter.iir_filter(
+        order=12,
+        frequency_hz=[20.0, (rir.sampling_rate_hz // 2) * 0.9],
+        filter_design_method=IirDesignMethod.Butterworth,
+        type_of_pass=FilterPassType.Bandpass,
+        sampling_rate_hz=rir.sampling_rate_hz,
+    )
+    return ImpulseResponse.from_time_data(
+        f.filter_signal(rir).time_data, rir.sampling_rate_hz
+    )
 
 
 def _generate_rir(
@@ -176,8 +191,8 @@ def _generate_rir(
     length_samples: int,
     mo: int | None,
     sr: int,
-    source_directivity: Directivity | None = None,
-    receiver_directivity: Directivity | None = None,
+    source_directivity: DirectivityType | None = None,
+    receiver_directivity: DirectivityType | None = None,
 ) -> NDArray[np.float64]:
     """Generate RIR using image source model according to Brinkmann, et al.
     All reflections that arrive within the length are regarded.
@@ -199,7 +214,7 @@ def _generate_rir(
         Maximum order of reflections in each direction. None: no limit.
     sr : int
         Sampling rate in Hz.
-    source_directivity, receiver_directivity : Directivity, None, optional
+    source_directivity, receiver_directivity : Directivity, TabulatedDirectivity, None, optional
         None: omnidirectional. Default: None.
 
     Returns
@@ -220,20 +235,30 @@ def _generate_rir(
     directivities = [
         (d, is_source)
         for d, is_source in ((source_directivity, True), (receiver_directivity, False))
-        if d is not None and any(p != 1 for p in d.coefficients)
+        if d is not None and not d._is_omnidirectional
     ]
     number_of_bands = max(
         [alpha.shape[1]] + [d.number_of_bands for d, _ in directivities]
     )
     reflection = np.sqrt(1 - _expand_bands(alpha, number_of_bands))
-    # Gain of a directivity for the band b and the direction n, with the
-    # orientation o: p[b] + n @ ((1 - p[b]) * o[b])
+    # Gain of a first-order directivity for the band b and the direction n, with
+    # the orientation o: p[b] + n @ ((1 - p[b]) * o[b]). With any other one, all
+    # gains are taken from tables over the cosine of the angle, n @ o[b]
     coefficients = np.ones((len(directivities), number_of_bands))
     axes_of_directivities = []
+    first_order = all(isinstance(d, Directivity) for d, _ in directivities)
     for ind, (directivity, _) in enumerate(directivities):
-        p, orientations = directivity._band_values(number_of_bands)
-        coefficients[ind] = p
-        axes_of_directivities.append((1 - p[:, None]) * orientations)
+        orientations = directivity._orientation_vectors(number_of_bands)
+        if first_order and isinstance(directivity, Directivity):
+            p = _expand_bands(np.array(directivity.coefficients), number_of_bands)
+            coefficients[ind] = p
+            orientations = (1 - p[:, None]) * orientations
+        axes_of_directivities.append(orientations)
+    tables = (
+        None
+        if first_order
+        else _gain_tables([d for d, _ in directivities], number_of_bands)
+    )
 
     # Farthest image that is still rounded to a sample of the RIR
     radius = (length_samples - 0.5) * _SPEED_OF_SOUND / sr
@@ -272,6 +297,7 @@ def _generate_rir(
         gains,
         projections,
         coefficients,
+        tables,
         radius,
         sr / _SPEED_OF_SOUND,
         length_samples,
@@ -283,6 +309,7 @@ def _sum_images_python(
     gains: list[NDArray[np.float64]],
     projections: list[list[NDArray[np.float64]]],
     coefficients: NDArray[np.float64],
+    tables: NDArray[np.float64] | None,
     radius: float,
     samples_per_meter: float,
     length_samples: int,
@@ -301,6 +328,10 @@ def _sum_images_python(
         gain times the distance, with shape (image, band).
     coefficients : NDArray[np.float64]
         Omnidirectional gain with shape (directivity, band).
+    tables : NDArray[np.float64], None
+        Gains with shape (directivity, cosine, band) for cosines from -1 to 1
+        with equal steps. The projections are then the cosine times the
+        distance, and the coefficients are not used.
     radius : float
         Images from this distance on are left out.
     samples_per_meter : float
@@ -335,11 +366,15 @@ def _sum_images_python(
         spreading = 1 / (4 * np.pi * distance)
         for band in range(number_of_bands):
             weights = gain_x[ind, band] * gain_yz[band, :n] * spreading
-            for p, p_xyz, p_yz in zip(
-                coefficients, projections, projections_yz, strict=True
+            for d, (p_xyz, p_yz) in enumerate(
+                zip(projections, projections_yz, strict=True)
             ):
-                projection = p_xyz[0][ind, band] + p_yz[band, :n]
-                weights *= p[band] + projection / distance
+                directional = (p_xyz[0][ind, band] + p_yz[band, :n]) / distance
+                if tables is None:
+                    weights *= coefficients[d, band] + directional
+                else:
+                    cosines = np.linspace(-1, 1, tables.shape[1])
+                    weights *= np.interp(directional, cosines, tables[d, :, band])
             rir[:, band] += np.bincount(samples, weights, length_samples)[
                 :length_samples
             ]

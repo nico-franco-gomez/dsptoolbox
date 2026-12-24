@@ -73,6 +73,11 @@ Added
   custom coefficient). Pattern and orientation can be different for each octave
   band. `generate_synthetic_rir` regards them with
   `source_directivity` and `receiver_directivity`
+- `TabulatedDirectivity` in ``room_acoustics``: gains over the angle for each
+  octave band, from any model or from polar measurements
+  (`TabulatedDirectivity.from_polar_measurement`)
+- `room_acoustics.generate_synthetic_rir` returns the contribution of each
+  octave band with `return_bands=True`
 - `Wall`, `ShoeboxRoom.set_wall_absorption` and the parameter `wall_absorption`
   of `ShoeboxRoom`: absorption of each wall from materials or coefficients. The
   results of each band are in `ShoeboxRoom.wall_absorption` (`WallAbsorption`).

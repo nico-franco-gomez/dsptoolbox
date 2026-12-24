@@ -158,6 +158,7 @@ def sum_image_sources(
     gains: list[NDArray[np.float64]],
     projections: list[list[NDArray[np.float64]]],
     coefficients: NDArray[np.float64],
+    tables: NDArray[np.float64] | None,
     radius: float,
     samples_per_meter: float,
     length_samples: int,
