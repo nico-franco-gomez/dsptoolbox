@@ -66,12 +66,12 @@ class ModalModel:
 
     @property
     def damping_ratio(self) -> NDArray[np.float64]:
-        """Damping ratios sigma / |s|."""
+        """Damping ratios ``sigma / |s|``."""
         return self.decay_rate_1_per_s / np.abs(self.poles_s)
 
     @property
     def q_factor(self) -> NDArray[np.float64]:
-        """Quality factors |s| / (2 sigma)."""
+        """Quality factors ``|s| / (2 sigma)``."""
         return np.abs(self.poles_s) / (2 * self.decay_rate_1_per_s)
 
     @property
@@ -234,7 +234,7 @@ class OrderPoles(NamedTuple):
         Continuous poles s = -sigma + j 2 pi f in the upper half plane with a
         positive decay rate and a frequency within the band, sorted by
         frequency.
-    reflected : NDArray[np.bool_]
+    reflected : NDArray of bool
         True for the poles that were outside the unit circle (z-plane) and were
         reflected inside.
 
@@ -254,9 +254,9 @@ class StabilizationOrder(NamedTuple):
         Model order.
     poles_s : NDArray[np.complex128]
         Continuous poles in the band, sorted by frequency.
-    reflected : NDArray[np.bool_]
+    reflected : NDArray of bool
         True for the poles that were reflected inside the unit circle.
-    stable : NDArray[np.bool_]
+    stable : NDArray of bool
         True for the poles that are stable with respect to the previous order.
 
     """

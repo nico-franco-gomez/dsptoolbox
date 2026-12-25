@@ -139,6 +139,7 @@ def reconstructing_fractional_octave_bands(
 
     return filt_bank
 
+
 def fractional_octave_bands(
     frequency_range_hz: tuple[float, float] = (31.5, 16e3),
     octave_fraction: int = 1,

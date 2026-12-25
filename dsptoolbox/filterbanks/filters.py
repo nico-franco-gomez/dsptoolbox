@@ -45,6 +45,7 @@ def weighting_filter(
     z_digital, p_digital, k_digital = bilinear_zpk(z, p, k, sampling_rate_hz)
     return Filter.from_zpk(z_digital, p_digital, k_digital, sampling_rate_hz)
 
+
 def complementary_fir_filter(fir: Filter) -> Filter:
     """Returns a complementary filter for an FIR filter with linear phase.
     It returns for instance a lowpass from a highpass prototype. Combined,
@@ -87,6 +88,7 @@ def complementary_fir_filter(fir: Filter) -> Filter:
     fir_complementary = Filter.from_ba(b, [1.0], fir.sampling_rate_hz)
     return fir_complementary
 
+
 def pinking_filter(frequency_0_db: float, sampling_rate_hz: int) -> Filter:
     """Return a filter with approximately -3 dB/octave roll-off. Usually used
     to turn white noise into pink noise. This is designed as an IIR filter
@@ -127,6 +129,7 @@ def pinking_filter(frequency_0_db: float, sampling_rate_hz: int) -> Filter:
     h = freqz_zpk(z, p, k, [frequency_0_db], fs=sampling_rate_hz)[1]
     k /= np.abs(h)
     return Filter.from_zpk(z, p, k, sampling_rate_hz=sampling_rate_hz)
+
 
 def gaussian_kernel(
     kernel_length_seconds: float,
@@ -192,6 +195,7 @@ def gaussian_kernel(
     sos = np.repeat(sos, K, axis=0)
 
     return Filter.from_sos(sos, sampling_rate_hz)
+
 
 def fractional_delay(
     fractional_delay_samples: float, order: int, sampling_rate_hz: int

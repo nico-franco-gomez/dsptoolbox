@@ -165,7 +165,7 @@ class VectorFitting:
         `None` uses the natural resolution, which is faster and, since zero
         padding adds no information, usually as accurate. Default: `None`.
     amplitude_range_db : float, optional
-        Poles whose peak magnitude (largest |residue| / decay rate over all
+        Poles whose peak magnitude (largest ``|residue|`` / decay rate over all
         responses) is more than this below the strongest pole in the band are
         dropped. They usually fit noise. `None` keeps all poles. Default: 30.
 
