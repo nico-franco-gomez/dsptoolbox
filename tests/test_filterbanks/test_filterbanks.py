@@ -7,6 +7,7 @@ etc.).
 import os
 import pickle
 import tempfile
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -539,6 +540,19 @@ class TestFilterbanksModule:
             dsp.filterbanks.arma(rir, 10, 0, method=m)
             dsp.filterbanks.arma(rir, 10, 1, method=m)
             dsp.filterbanks.arma(rir, 10, 11, method=m)
+
+    def test_arma_prony_needs_little_memory(self):
+        """Not the square of the length."""
+        x = np.zeros(20_000)
+        x[0] = 1.0
+        ir = dsp.ImpulseResponse(None, sig.lfilter([1.0], [1.0, -0.9], x), 48_000)
+        tracemalloc.start()
+        try:
+            dsp.filterbanks.arma(ir, 4, 2, method=dsp.filterbanks.ArmaMethod.Prony)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 50 * ir.time_data.nbytes
 
     def test_arma_reflects_unstable_poles_and_keeps_magnitude(self):
         """Prony recovers the exact (unstable) poles of a growing response. They

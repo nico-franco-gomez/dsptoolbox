@@ -304,6 +304,8 @@ Bugfix
   `trim_with_time_selection`, `normalize`, `fade`, `apply_gain`, `detrend`,
   `delay`, `fractional_delay` and `resample`. `normalize` and
   `trim_with_level_threshold` use the magnitude of complex signals
+- `filterbanks.arma` with `ArmaMethod.Prony` needed memory for the square of the
+  IR length (18 GB for 1 s at 48 kHz)
 - `Signal.dither` lost the imaginary part of a complex signal. It is dithered and
   truncated like the real part, with noise of its own
 

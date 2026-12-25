@@ -297,12 +297,9 @@ def _prony(
     # Normalize impulse response by the first sample
     scale = h[0] if h[0] != 0.0 else 1.0
 
-    # Build Toeplitz matrix of the normalized impulse response
-    H = toeplitz(h / scale, np.hstack((1.0, np.zeros(n_samples))))
-
-    # Trim columns to denominator order + 1
-    if n_samples > order_a:
-        H = H[:, : order_a + 1]
+    # Toeplitz matrix of the normalized impulse response, with only the columns
+    # that are needed (all of them would take 18 GB for 1 s at 48 kHz)
+    H = toeplitz(h / scale, np.hstack((1.0, np.zeros(order_a))))
 
     # Split into the top block (for MA recovery) and the bottom block
     # (for AR estimation via least squares)
