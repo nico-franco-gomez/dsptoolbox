@@ -363,6 +363,41 @@ class TestFilterTopologies:
         for i in n:
             f.process_sample(i, 0)
 
+    def test_exponential_averager_blocks(self, monkeypatch):
+        """Blocks give what single samples give, with and without Rust."""
+        from dsptoolbox.realtime import exponential_average_filter as module
+
+        x = _rng.normal(0, 0.1, 500) ** 2.0
+
+        def new():
+            f = dsp.realtime.ExponentialAverageFilter(1e-3, 5e-3, self.fs_hz)
+            f.set_n_channels(2)
+            return f
+
+        f = new()
+        expected = np.array([f.process_sample(i, 1) for i in x])
+        for _ in range(2):
+            f = new()
+            y = x.copy()
+            for block in np.split(y, [1, 90]):
+                f.process_block(block, 1)
+            np.testing.assert_allclose(y, expected, rtol=1e-12)
+            np.testing.assert_allclose(f.state, [[0.0, expected[-1]]], rtol=1e-12)
+            f.process_block(y[:0], 1)  # nothing to do
+            monkeypatch.setattr(module, "_exponential_average_block_rust", None)
+
+    def test_exponential_averager_time_constant(self):
+        """With an accuracy of 1 - 1/e, the times are time constants."""
+        f = dsp.realtime.ExponentialAverageFilter(
+            0.01, 0.05, self.fs_hz, 1.0 - np.exp(-1.0)
+        )
+        up, down = np.ones(self.fs_hz), np.zeros(self.fs_hz)
+        f.process_block(up, 0)
+        f.process_block(down, 0)
+        n_up, n_down = round(0.01 * self.fs_hz), round(0.05 * self.fs_hz)
+        np.testing.assert_allclose(up[n_up - 1], 1.0 - np.exp(-1.0), rtol=1e-9)
+        np.testing.assert_allclose(down[n_down - 1], np.exp(-1.0), rtol=1e-9)
+
     def test_parallel_filterbank(self):
         rir = dsp.ImpulseResponse(RIR_PATH)
         poles = np.logspace(np.log10(1e-2), np.log10(np.pi * 0.95), 3, endpoint=True)
@@ -409,9 +444,6 @@ class TestFilterTopologies:
         rir = dsp.ImpulseResponse.from_file(RIR_PATH).pad_trim(2000)
         poles = np.array([0.6 * np.exp(1j * 0.5), 0.3 * np.exp(1j * 1.5)])
         fb = dsp.realtime.ParallelFilter(poles, 0, rir.sampling_rate_hz)
-        # `fit_to_ir` is only used here to allocate the SOS array from the
-        # poles; the fitted numerator coefficients are overwritten next.
-        fb.fit_to_ir(rir)
 
         with pytest.raises(AssertionError):
             fb.set_coefficients(np.zeros((len(poles), 2)), None)
@@ -419,8 +451,10 @@ class TestFilterTopologies:
         b_numerators = np.array([[0.12, -0.03, 0.04], [-0.08, 0.05, -0.02]])
         fb.set_coefficients(b_numerators, None)
 
-        poles_with_conjugates = np.hstack([poles, poles.conjugate()])
-        sos_reference = sig.zpk2sos([], poles_with_conjugates, 1.0)
+        # One section per pole, in the order the poles were given
+        sos_reference = np.vstack(
+            [sig.zpk2sos([], [p, np.conj(p)], 1.0) for p in poles]
+        )
         sos_reference[:, :3] = b_numerators
 
         rng = np.random.default_rng(3)
@@ -607,7 +641,7 @@ class TestFilterTopologies:
         actual_state = state.copy()
         actual = [
             _state_space_filtering_sample_rust(
-                a, b, c, float(d), sample, actual_state, 1
+                a, b, c, float(d), sample, actual_state, np.empty(3), 1
             )
             for sample in samples
         ]
@@ -641,11 +675,10 @@ class TestFilterTopologies:
         fir.prepare(blocksize, 1)
         n_blocks = len(noise) // blocksize + 1
         noise = noise.pad_trim(n_blocks * blocksize)
-        accumulator = np.zeros_like(noise.time_data)
+        accumulator = noise.time_data.copy()
         for n in range(n_blocks):
-            stop = min((n + 1) * blocksize, len(accumulator))
-            sl = slice(n * blocksize, stop)
-            accumulator[sl, 0] = fir.process_block(noise.time_data[sl, 0], 0)
+            sl = slice(n * blocksize, (n + 1) * blocksize)
+            fir.process_block(accumulator[sl, 0], 0)
 
         reference = sig.oaconvolve(
             noise.time_data[:, 0], rir.time_data[:, 0], mode="full"
@@ -664,11 +697,10 @@ class TestFilterTopologies:
         fir.prepare(blocksize)
         n_blocks = len(noise) // blocksize + 1
         noise = noise.pad_trim(n_blocks * blocksize)
-        accumulator = np.zeros_like(noise.time_data)
+        accumulator = noise.time_data.copy()
         for n in range(n_blocks):
-            stop = min((n + 1) * blocksize, len(accumulator))
-            sl = slice(n * blocksize, stop)
-            accumulator[sl, :] = fir.process_block(noise.time_data[sl, :])
+            sl = slice(n * blocksize, (n + 1) * blocksize)
+            fir.process_block(accumulator[sl, :])
 
         reference = sig.oaconvolve(
             noise.time_data[:, 0], rir.time_data[:, 0], mode="full"
@@ -726,6 +758,27 @@ class TestFilterTopologies:
         dsp.realtime.WarpedIIR.from_filter(
             iir_coefficients, dsp.WarpingFactor.Custom.with_factor(0.1)
         )
+
+    def test_warped_filters_follow_package_warping_sign(self):
+        factor = -0.6
+        impulse = np.zeros(32)
+        impulse[0] = 1.0
+        fir = dsp.realtime.WarpedFIR(
+            np.array([0.0, 1.0]),
+            dsp.WarpingFactor.Custom.with_factor(factor),
+            self.fs_hz,
+        )
+        actual = np.array([fir.process_sample(value, 0) for value in impulse])
+        expected = sig.lfilter([factor, 1.0], [1.0, factor], impulse)
+        np.testing.assert_allclose(actual, expected, atol=1e-12)
+
+        iir = dsp.realtime.WarpedIIR(
+            np.array([1.0]),
+            np.array([1.0, -0.2]),
+            dsp.WarpingFactor.Custom.with_factor(factor),
+            self.fs_hz,
+        )
+        assert iir.warp == -factor
 
     def test_warped_fir_filter_zero_warp_matches_scipy_lfilter(self):
         """At `warping_factor=0`, the allpass warping stage
@@ -831,6 +884,9 @@ class TestFilterTopologies:
             b, dsp.WarpingFactor.Custom.with_factor(-0.6), self.fs_hz
         )
         fir.buffer = state[:, :1].copy()
+        expected_sample_data = np.array([[sample]])
+        expected_state = state[:, :1].copy()
+        _warped_fir_filtering_python(b, fir.warp, expected_sample_data, expected_state)
         np.testing.assert_allclose(
             fir.process_sample(sample, 0), expected_sample_data[0, 0]
         )
@@ -866,9 +922,9 @@ class TestFilterTopologies:
         expected_data = block[:, None].copy()
         _warped_fir_filtering_python(b, -0.6, expected_data, expected_state)
         expected_block[:] = expected_data[:, 0]
-        actual_block = np.empty(len(block))
+        actual_block = block.copy()
         actual_state = state[:, :1].copy()
-        _warped_fir_filtering_block_rust(b, -0.6, block, actual_block, actual_state, 0)
+        _warped_fir_filtering_block_rust(b, -0.6, actual_block, actual_state, 0)
         np.testing.assert_allclose(actual_block, expected_block, rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(actual_state, expected_state, rtol=1e-12, atol=1e-12)
 
@@ -880,13 +936,12 @@ class TestFilterTopologies:
             filt.b, filt.sigmas, filt.warp, expected_data, expected_state
         )
         expected_block[:] = expected_data[:, 0]
-        actual_block = np.empty(len(block))
+        actual_block = block.copy()
         actual_state = state[: filt.N, :1].copy()
         _warped_iir_filtering_block_rust(
             filt.b,
             filt.sigmas,
             filt.warp,
-            block,
             actual_block,
             actual_state,
             0,
@@ -919,3 +974,175 @@ class TestFilterTopologies:
             svf.plot_group_delay(1024),
         ):
             close(fig)
+
+
+class TestTopologiesAgainstTheory:
+    fs_hz = 48000
+
+    def test_state_variable_filter_modes_match_their_prototypes(self):
+        """Second-order prototypes with damping R, warped with
+        `s = j tan(w/2) / tan(w0/2)`: 1, s**2 and s over s**2 + R s + 1. The
+        allpass is their combination with -R."""
+        frequency_hz, resonance = 3000.0, 0.8
+        filt = dsp.realtime.StateVariableFilter(frequency_hz, resonance, self.fs_hz)
+        n = 4096
+        x = np.zeros((n, 4))
+        x[0] = 1.0
+        filt.process_block(x, 0)
+        s = 1j * np.tan(np.pi * np.arange(n // 2) / n)
+        s /= np.tan(np.pi * frequency_hz / self.fs_hz)
+        denominator = s**2 + resonance * s + 1
+        expected = (
+            np.stack([np.ones_like(s), s**2, s, s**2 - resonance * s + 1], axis=1)
+            / denominator[:, None]
+        )
+        np.testing.assert_allclose(
+            np.fft.rfft(x, axis=0)[: n // 2], expected, atol=1e-9
+        )
+
+    def test_kautz_basis_is_orthonormal(self):
+        """The impulse responses of the taps are orthonormal, for real and
+        complex poles."""
+        poles = np.array([0.5 + 0j, -0.3 + 0j, 0.6 + 0.5j, -0.2 + 0.7j])
+        taps = []
+        for n in range(6):
+            c = np.zeros(6)
+            c[n] = 1.0
+            filt = dsp.realtime.KautzFilter(poles, self.fs_hz)
+            filt.set_filter_coefficients(c[:2], c[2:])
+            taps.append(filt.get_ir(400).time_data[:, 0])
+        taps = np.array(taps)
+        np.testing.assert_allclose(taps @ taps.T, np.eye(6), atol=1e-12)
+
+    def test_kautz_fit_is_exact_for_a_response_with_the_same_poles(self):
+        """Any strictly proper rational response lies in the space of a basis
+        with its poles."""
+        poles = np.array([0.8 + 0j, 0.7 + 0.5j])
+        a = np.real(np.poly([0.8, 0.7 + 0.5j, 0.7 - 0.5j]))
+        x = np.zeros(400)
+        x[0] = 1.0
+        ir = sig.lfilter([0.3, -0.1, 0.2], a, x)
+        target = dsp.ImpulseResponse(None, ir, self.fs_hz)
+        filt = dsp.realtime.KautzFilter(poles, self.fs_hz)
+        filt.fit_coefficients_to_ir(target)
+        np.testing.assert_allclose(filt.get_ir(400).time_data[:, 0], ir, atol=1e-10)
+
+        # The poles are found from the response as well
+        filt = dsp.realtime.KautzFilter.from_ir(target, 3, 5)
+        np.testing.assert_allclose(filt.get_ir(400).time_data[:, 0], ir, atol=1e-6)
+
+    def test_parallel_delay_and_fir_against_direct_computation(self):
+        """FIR part plus sections behind a delay of 4 samples; the blocks do not
+        fit the length of the delay lines."""
+        poles = np.array([0.6 + 0.5j, -0.4 + 0.2j])
+        numerators = np.array([[0.2, 0.1, 0.05], [0.3, 0.0, -0.1]])
+        fir = np.array([0.3, -0.2, 0.1])
+        filt = dsp.realtime.ParallelFilter(poles, 3, self.fs_hz)
+        filt.set_parameters(delay_iir_samples=4)
+        filt.set_coefficients(numerators, fir)
+
+        x = np.random.default_rng(2).normal(0, 0.1, 200)
+        expected = sig.lfilter(fir, 1.0, x)
+        delayed = np.r_[np.zeros(4), x[:-4]]
+        for p, b in zip(poles, numerators, strict=True):
+            expected += sig.lfilter(b, [1.0, -2 * p.real, abs(p) ** 2], delayed)
+        np.testing.assert_allclose(
+            filt.filter_signal(dsp.Signal(None, x, self.fs_hz)).time_data[:, 0],
+            expected,
+            atol=1e-13,
+        )
+        block = x.copy()
+        for part in np.split(block, [1, 3, 64]):
+            filt.process_block(part, 0)
+        np.testing.assert_allclose(block, expected, atol=1e-13)
+
+    def test_lattice_ladder_of_direct_form_matches_lfilter(self):
+        """Without second-order sections, for an odd order and two channels."""
+        b, a = sig.cheby1(5, 1.0, 0.3)
+        filt = dsp.realtime.LatticeLadderFilter.from_filter(
+            dsp.Filter.from_ba(b, a, self.fs_hz)
+        )
+        filt.set_n_channels(2)
+        x = np.random.default_rng(0).normal(0, 0.1, (400, 2))
+        y = filt.filter_signal(dsp.Signal(None, x, self.fs_hz))
+        np.testing.assert_allclose(y.time_data, sig.lfilter(b, a, x, axis=0), atol=1e-9)
+
+    def test_state_space_sections_in_series_match_sosfilt(self):
+        sos = sig.butter(5, 0.2, output="sos")
+        sections = dsp.realtime.StateSpaceFilter.from_filter_as_sos_list(
+            dsp.Filter.from_sos(sos, self.fs_hz)
+        )
+        x = np.random.default_rng(1).normal(0, 0.1, 300)
+        y = x.copy()
+        for section in sections:
+            section.process_block(y, 0)
+        np.testing.assert_allclose(y, sig.sosfilt(sos, x), atol=1e-12)
+
+
+class TestFitAndConversion:
+    fs = 48000
+
+    def _impulse_response(self, sos, length=2000):
+        return sig.sosfilt(sos, np.eye(length, 1)[:, 0])
+
+    @pytest.mark.parametrize("n_fir, offset_samples", [(0, 0), (3, 0), (3, 5)])
+    def test_parallel_filter_fit_reproduces_its_own_structure(
+        self, n_fir, offset_samples
+    ):
+        poles = np.array([0.6 + 0.5j, 0.3 + 0.8j, 0.5])
+        sections = np.array(
+            [
+                [0.2, 0.1, 0.0, 1, -1.2, 0.61],
+                [0.0, 0.3, 0.0, 1, -0.6, 0.73],
+                [0.1, 0.0, 0.0, 1, -0.5, 0.0],
+            ]
+        )
+        expected = sum(self._impulse_response(s[None]) for s in sections)
+        offset = max(offset_samples, 1)
+        expected[offset : offset * n_fir : offset] += 0.4
+        filt = dsp.realtime.ParallelFilter(poles, n_fir, self.fs)
+        filt.set_parameters(0, 1e3 * offset_samples / self.fs)
+        filt.fit_to_ir(dsp.ImpulseResponse(None, expected, self.fs))
+        np.testing.assert_allclose(
+            filt.get_ir(len(expected)).time_data[:, 0], expected, atol=1e-10
+        )
+        block = np.eye(len(expected), 1)[:, 0].copy()
+        filt.process_block(block, 0)
+        np.testing.assert_allclose(block, expected, atol=1e-10)
+
+    def test_realtime_filter_keeps_the_delay_of_a_section(self):
+        filt = dsp.Filter.from_sos(np.array([[0, 0.34, -0.12, 1, -1.2, 0.61]]), self.fs)
+        block = np.eye(100, 1)[:, 0].copy()
+        dsp.realtime.IIRFilter.from_filter(filt).process_block(block, 0)
+        np.testing.assert_allclose(block, self._impulse_response(filt.sos, 100))
+
+    @pytest.mark.parametrize(
+        "filt",
+        [
+            # a[0] is not 1
+            dsp.Filter.biquad(dsp.BiquadEqType.Peaking, 1000, 6, 1, 48000),
+            dsp.Filter.from_sos(
+                np.array([[2, 0.5, 0.1, 1, -1.0, 0.3], [0, 1, 0, 1, -0.5, 0.2]]), 48000
+            ),
+            # Different lengths of numerator and denominator
+            dsp.Filter.from_ba([1.0, 0.5], [2.0, -1.2, 0.5, 0.1], 48000),
+            dsp.Filter.from_ba([1.0, 0.5, 0.2, 0.1], [1.0, -0.5], 48000),
+            # FIR with a gain
+            dsp.Filter.from_ba([2.0, 0.5, 0.3], [1.0], 48000),
+        ],
+    )
+    def test_lattice_ladder_equals_the_original_filter(self, filt):
+        x = np.random.default_rng(0).normal(0, 0.1, (300, 2))
+        signal = dsp.Signal(None, x, self.fs)
+        expected = filt.filter_signal(signal).time_data
+        lattice = dsp.realtime.LatticeLadderFilter.from_filter(filt)
+        lattice.set_n_channels(2)
+        np.testing.assert_allclose(
+            lattice.filter_signal(signal).time_data, expected, atol=1e-12
+        )
+        lattice.reset_state()
+        samples = [lattice.process_sample(v, 1) for v in x[:, 1]]
+        np.testing.assert_allclose(samples, expected[:, 1], atol=1e-12)
+        block = x[:, 0].copy()
+        lattice.process_block(block, 0)
+        np.testing.assert_allclose(block, expected[:, 0], atol=1e-12)

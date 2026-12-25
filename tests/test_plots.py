@@ -78,6 +78,46 @@ class TestNoImportSideEffects:
         finally:
             mpl.rcParams.update(before)
 
+    @staticmethod
+    def run(code):
+        """Run code in a new interpreter, where nothing is imported yet."""
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+
+    def test_importing_the_library_does_not_import_matplotlib(self):
+        """Neither do computations: finding the fonts of the system can take
+        more than 10 s the first time."""
+        self.run(
+            "import sys, numpy as np, dsptoolbox as dsp\n"
+            "s = dsp.Signal(None, np.random.normal(0, 0.1, (2048, 1)), 48000)\n"
+            "s.get_spectrum()\n"
+            "wavelet = dsp.transforms.MorletWavelet(b=None, h=3)\n"
+            "dsp.transforms.cwt(s, np.array([1e3, 2e3]), wavelet)\n"
+            "loaded = {'matplotlib', 'mpl_toolkits', 'seaborn'} & set(sys.modules)\n"
+            "assert not loaded, loaded\n"
+        )
+
+    def test_first_plot_applies_the_style_but_keeps_changed_settings(self):
+        self.run(
+            "import matplotlib as mpl\n"
+            "mpl.use('agg')\n"
+            "import numpy as np, dsptoolbox as dsp\n"
+            "mpl.rcParams['axes.edgecolor'] = 'red'\n"
+            "assert not mpl.rcParams['axes.grid']\n"
+            "s = dsp.Signal(None, np.random.normal(0, 0.1, (2048, 1)), 48000)\n"
+            "s.plot_magnitude()\n"
+            "assert mpl.rcParams['axes.grid']\n"
+            "assert mpl.rcParams['axes.edgecolor'] == 'red'\n"
+            "mpl.rcParams['axes.grid'] = False\n"
+            "s.plot_magnitude()\n"
+            "assert not mpl.rcParams['axes.grid']\n"
+        )
+
     def test_importing_the_library_does_not_set_the_asio_variable(self):
         import os
 

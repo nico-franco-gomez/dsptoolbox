@@ -111,11 +111,10 @@ class TestEffectsModule:
         out = dist.apply(sig).time_data[:, 0]
         assert np.all(np.diff(out) >= -1e-8)
 
-    def testDistortionSoftClipMonotonicAtLowDrive(self):
+    @pytest.mark.parametrize("level_db", [0, 12, 40])
+    def testDistortionSoftClipIsMonotonic(self, level_db):
         """The cubic soft-clip waveshaper (z - z**3/3) is only monotonic
-        for |z| <= 1; at low drive the whole ramp stays in that region, so
-        monotonicity is a valid plausibility check there (it folds back at
-        high drive by design and is intentionally excluded from this check).
+        for |z| <= 1; the input is limited there, so that it saturates.
 
         """
         fs = 8_000
@@ -123,12 +122,13 @@ class TestEffectsModule:
         sig = dsp.Signal(None, ramp[:, None], fs)
 
         dist = dsp.effects.Distortion(
-            distortion_level=0,
+            distortion_level=level_db,
             post_gain_db=0,
             type_of_distortion=dsp.effects.DistortionType.SoftClip,
         )
         out = dist.apply(sig).time_data[:, 0]
         assert np.all(np.diff(out) >= -1e-8)
+        assert out[-1] == np.max(out)
 
     def testDistortionInvalidParametersRaise(self):
         with pytest.raises(ValueError):
@@ -144,3 +144,17 @@ class TestEffectsModule:
                 ],
                 mix_percent=[30, 30],
             )
+
+
+def test_mix_with_the_clean_signal():
+    """Both parts are mixed with the peak level of the input."""
+    x = 0.5 * np.sin(2 * np.pi * np.arange(4800) / 48)
+    effect = dsp.effects.Distortion(20)
+    clipped = 0.5 * np.clip(10 * 2 * x, -1, 1)
+    for percent in (1, 40, 100):
+        effect.set_advanced_parameters(
+            dsp.effects.DistortionType.HardClip, mix_percent=percent
+        )
+        y = effect.apply(dsp.Signal(None, x, 48000)).time_data[:, 0]
+        mix = percent / 100
+        np.testing.assert_allclose(y, mix * clipped + (1 - mix) * x, atol=1e-12)

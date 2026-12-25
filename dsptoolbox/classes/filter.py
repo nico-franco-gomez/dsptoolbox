@@ -2,6 +2,8 @@
 Contains Filter class
 """
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from copy import deepcopy
 from fractions import Fraction
@@ -11,41 +13,40 @@ from warnings import warn
 
 import numpy as np
 import scipy.signal as sig
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import ArrayLike, NDArray
 
-from ..helpers.gain_and_level import from_db, to_db
+from ..helpers.gain_and_level import from_db
 from ..helpers.other import (
     _check_path_format,
     _pad_trim,
-    find_nearest_points_index_in_vector,
 )
-from ..plots import general_plot
 from ..standard.enums import (
     BiquadEqType,
     FilterCoefficientsType,
     FilterPassType,
     IirDesignMethod,
-    MagnitudeNormalization,
     Window,
     WindowType,
 )
+from ._filter_plots import FilterPlots
 from .filter_helpers import (
+    _ba_to_sos,
     _biquad_coefficients,
-    _filter_and_downsample,
-    _filter_and_upsample,
+    _filter_and_resample,
     _filter_on_signal,
     _filter_on_signal_ba,
-    _group_delay_filter,
     _impulse,
+    _sos_to_ba,
 )
+from .high_order_eq import _high_order_eq_sos
 from .impulse_response import ImpulseResponse
-from .plots import _zp_plot
 from .signal import Signal
 
+_UNIT_CIRCLE_TOL = 1e-12
+"""Poles and zeros closer than this to the unit circle count as on it."""
 
-class Filter:
+
+class Filter(FilterPlots):
     """Class for creating and storing linear digital filters with all their
     metadata.
 
@@ -103,7 +104,7 @@ class Filter:
         filter_design_method: IirDesignMethod = IirDesignMethod.Butterworth,
         passband_ripple_db: float | None = None,
         stopband_attenuation_db: float | None = None,
-    ) -> "Filter":
+    ) -> Filter:
         """Return an IIR filter using `scipy.signal.iirfilter`. IIR filters are
         always implemented as SOS by default.
 
@@ -153,7 +154,7 @@ class Filter:
         gain_db: float,
         q: float,
         sampling_rate_hz: int,
-    ) -> "Filter":
+    ) -> Filter:
         """Return a biquad filter according to [1].
 
         Parameters
@@ -192,13 +193,114 @@ class Filter:
         )
 
     @staticmethod
+    def high_order_eq(
+        eq_type: BiquadEqType,
+        order: int,
+        frequency_hz: float,
+        gain_db: float,
+        q: float,
+        sampling_rate_hz: int,
+        filter_design_method: IirDesignMethod = IirDesignMethod.Butterworth,
+        passband_ripple_db: float | None = None,
+        stopband_ripple_db: float | None = None,
+    ) -> Filter:
+        """Return a minimum-phase peaking or shelving equalizer of any order from
+        an analog prototype [1], [2]. It is always implemented as SOS.
+
+        Parameters
+        ----------
+        eq_type : BiquadEqType
+            EQ type: `Peaking`, `Lowshelf` or `Highshelf`. See `iir_filter` and
+            `biquad` for the others.
+        order : int
+            Order of the analog prototype. The slopes get steeper with it. A
+            shelving filter has this order, a peaking filter twice this order
+            (one slope on each side).
+        frequency_hz : float
+            Center frequency of a peaking filter, or corner frequency of a
+            shelving filter, where its gain is half of `gain_db` (in dB).
+        gain_db : float
+            Gain in dB, positive or negative. A cut is the exact inverse of the
+            boost with the same absolute gain. With 0 dB, the filter does
+            nothing.
+        q : float
+            Quality factor. For peaking filters, it sets the bandwidth between
+            the frequencies with half of the gain (in dB). For shelving
+            filters, ``1/sqrt(2)`` leaves the design as it is. Higher values
+            make the slope steeper with an overshoot on both sides, lower values
+            make it broader. It has no effect on shelving filters with an order
+            of 1. See Notes.
+        sampling_rate_hz : int
+            Sampling rate in Hz.
+        filter_design_method : IirDesignMethod, optional
+            Analog prototype to use. Default: Butterworth.
+        passband_ripple_db : float, None, optional
+            Ripple in dB of the peak or shelf, required for Chebyshev1 and
+            Elliptic. Must be between 0 dB and half of the absolute `gain_db`.
+            Default: None.
+        stopband_ripple_db : float, None, optional
+            Ripple in dB where the filter should have no gain, required for
+            Chebyshev2 and Elliptic. Must be between 0 dB and half of the
+            absolute `gain_db`. Default: None.
+
+        Returns
+        -------
+        Filter
+
+        Notes
+        -----
+        - With Butterworth designs, peaking filters of ``order=1`` and shelving
+          filters of ``order=2`` are the ones of `biquad` with the same `q`.
+        - A shelving filter of high order consists of sections with fixed quality
+          factors. `q` scales the highest one by ``q * sqrt(2)``. In this way,
+          the overshoot of a Butterworth design hardly depends on its order.
+        - Designs of even order end at the limit of their ripple: the shelf, or
+          the center of the peak, of Chebyshev1 and Elliptic is
+          `passband_ripple_db` below the gain. Chebyshev2 and Elliptic have
+          `stopband_ripple_db` instead of 0 dB far away from it. (For a boost;
+          a cut has the opposite signs).
+        - Very steep designs (above all elliptic ones of high order) can exceed
+          the precision of the coefficients. There is a warning if the filter is
+          unstable.
+
+        References
+        ----------
+        - [1]: S. J. Orfanidis, High-Order Digital Parametric Equalizer Design.
+          Journal of the Audio Engineering Society 53(11). 2005.
+        - [2]: M. Holters, U. Zoelzer. Parametric Higher-Order Shelving Filters.
+          EUSIPCO 2006.
+
+        """
+        filt = Filter.from_sos(
+            _high_order_eq_sos(
+                eq_type,
+                order,
+                frequency_hz,
+                gain_db,
+                q,
+                sampling_rate_hz,
+                filter_design_method,
+                passband_ripple_db,
+                stopband_ripple_db,
+            ),
+            sampling_rate_hz,
+        )
+        if not filt.is_stable:
+            warn(
+                "The equalizer is too steep for the precision of its coefficients "
+                + "and unstable. Use a lower order, quality factor or ripple",
+                stacklevel=2,
+            )
+        return filt
+
+    @staticmethod
     def fir_filter(
         order: int,
         frequency_hz: float | ArrayLike,
         type_of_pass: FilterPassType,
         sampling_rate_hz: int,
         window: WindowType = Window.Hamming,
-    ) -> "Filter":
+    ) -> Filter:
         """Design an FIR filter using `scipy.signal.firwin`.
 
         Parameters
@@ -244,7 +346,7 @@ class Filter:
         b: ArrayLike,
         a: ArrayLike,
         sampling_rate_hz: int,
-    ) -> "Filter":
+    ) -> Filter:
         """Create a filter from some b (numerator) and a (denominator)
         coefficients.
 
@@ -268,7 +370,7 @@ class Filter:
     def from_sos(
         sos: NDArray[np.float64],
         sampling_rate_hz: int,
-    ) -> "Filter":
+    ) -> Filter:
         """Create a filter from second-order sections.
 
         Parameters
@@ -291,7 +393,7 @@ class Filter:
         p: NDArray[np.complex128] | NDArray[np.float64],
         k: float,
         sampling_rate_hz: int,
-    ) -> "Filter":
+    ) -> Filter:
         """Create a filter from zero-pole representation.
 
         Parameters
@@ -313,7 +415,7 @@ class Filter:
         return Filter(sampling_rate_hz, {FilterCoefficientsType.Zpk: [z, p, k]})
 
     @staticmethod
-    def fir_from_file(path: str, channel: int = 0) -> "Filter":
+    def fir_from_file(path: str, channel: int = 0) -> Filter:
         """Read an FIR filter from an audio file.
 
         Parameters
@@ -333,9 +435,10 @@ class Filter:
         return Filter.from_ba(ir.time_data[:, channel], [1.0], ir.sampling_rate_hz)
 
     # ================
-    def initialize_zi(self, number_of_channels: int = 1) -> "Filter":
-        """Initializes zi for steady-state filtering. The number of parallel
-        zi's can be defined externally.
+    def initialize_zi(self, number_of_channels: int = 1) -> Filter:
+        """Initializes the states (zi) of the filter at rest, i.e., with zeros.
+        Filtering consecutive blocks with `activate_zi=True` then gives the
+        same as filtering the whole signal at once.
 
         Parameters
         ----------
@@ -347,13 +450,15 @@ class Filter:
         assert number_of_channels > 0, (
             """Zi's have to be initialized for at least one channel"""
         )
-        self.zi = []
-        if hasattr(self, "sos"):
-            for _ in range(number_of_channels):
-                self.zi.append(sig.sosfilt_zi(self.sos))
-        else:
-            for _ in range(number_of_channels):
-                self.zi.append(sig.lfilter_zi(self.ba[0], self.ba[1]))
+        state = (
+            np.zeros((self.sos.shape[0], 2), dtype=self.sos.dtype)
+            if hasattr(self, "sos")
+            else np.zeros(
+                max(len(self.ba[0]), len(self.ba[1])) - 1,
+                dtype=np.result_type(*self.ba),
+            )
+        )
+        self.zi = [state.copy() for _ in range(number_of_channels)]
 
         return self
 
@@ -467,6 +572,136 @@ class Filter:
 
         """
         return not self.is_iir
+
+    @property
+    def is_stable(self) -> bool:
+        """Check if the filter is stable, i.e., all its poles lie strictly
+        inside the unit circle. FIR filters are always stable.
+
+        Returns
+        -------
+        bool
+            True if every pole has a magnitude below `1 - 1e-12`.
+
+        Notes
+        -----
+        - Poles are taken from the zpk representation when available, from
+          each second-order section otherwise (more accurate than the roots
+          of the expanded denominator), or from the ba coefficients.
+        - Poles on the unit circle (marginally stable filters such as
+          integrators or undamped resonators) count as unstable.
+
+        """
+        if self.is_fir:
+            return True
+        return bool(np.all(np.abs(self.__roots(poles=True)) < 1.0 - _UNIT_CIRCLE_TOL))
+
+    @property
+    def is_minimum_phase(self) -> bool:
+        """Check if the filter is minimum phase, i.e., all its zeros lie
+        strictly inside the unit circle.
+
+        Returns
+        -------
+        bool
+            True if every zero has a magnitude below `1 - 1e-12`.
+
+        Notes
+        -----
+        - Zeros on the unit circle (e.g., at DC for a high-pass or at Nyquist
+          for many low-pass designs) do not count as inside: such filters
+          have no stable inverse.
+        - Only the zeros are checked. A causal minimum-phase system is also
+          stable; use `is_stable` for the poles. When both are True, the
+          inverse filter (`get_inverse()`) is stable as well.
+        - For long FIR filters the zeros are the roots of a high-order
+          polynomial, which is slow and numerically sensitive.
+
+        """
+        return bool(np.all(np.abs(self.__roots(poles=False)) < 1.0 - _UNIT_CIRCLE_TOL))
+
+    def __roots(self, poles: bool) -> NDArray[np.complex128]:
+        """Poles or zeros of the filter (in the z-plane)."""
+        if self.has_zpk:
+            return np.atleast_1d(
+                np.asarray(self.zpk[1 if poles else 0], dtype=np.complex128)
+            )
+        if self.has_sos:
+            out = []
+            for section in self.sos:
+                coeff = section[3:] if poles else section[:3]
+                coeff = np.trim_zeros(np.asarray(coeff), "b")
+                if len(coeff) > 1:
+                    out.append(np.roots(coeff))
+            return np.concatenate(out) if out else np.zeros(0, dtype=np.complex128)
+        coeff = self.ba[1] if poles else self.ba[0]
+        coeff = np.trim_zeros(np.trim_zeros(np.asarray(coeff), "f"), "b")
+        if len(coeff) > 500:
+            warn(
+                "Finding the roots of a polynomial of order above 500 might take a "
+                + "long time and be numerically inaccurate",
+                stacklevel=3,
+            )
+        return np.roots(coeff) if len(coeff) > 1 else np.zeros(0, dtype=np.complex128)
+
+    def get_inverse(self) -> Filter:
+        """Return the inverse filter `1 / H(z)` (numerator and denominator
+        swapped).
+
+        The representation of the filter is kept: zpk (zeros and poles
+        swapped, gain inverted), second-order sections (each section
+        inverted and normalized) or ba (b and a swapped and normalized).
+
+        Returns
+        -------
+        `Filter`
+            Inverse filter.
+
+        Raises
+        ------
+        ValueError
+            If the inverse is not causal: the leading numerator coefficient
+            (of the filter or of any second-order section) is zero, or the
+            gain is zero.
+
+        Notes
+        -----
+        - The inverse is stable only if the filter is minimum phase (see
+          `is_minimum_phase`). A warning is raised otherwise.
+        - For zpk filters with different numbers of zeros and poles, the
+          second-order sections are padded with zeros or poles at the
+          origin (`scipy.signal.zpk2sos`), i.e., the inverse might be
+          delayed in order to stay causal.
+        - An FIR filter becomes an all-pole IIR filter, and vice versa.
+
+        """
+        if not self.is_minimum_phase:
+            warn(
+                "The filter is not minimum phase: its inverse is not stable",
+                stacklevel=2,
+            )
+        fs = self.sampling_rate_hz
+        if self.has_zpk:
+            z, p, k = self.zpk
+            if k == 0:
+                raise ValueError("A filter with zero gain cannot be inverted")
+            inverse = Filter.from_zpk(np.atleast_1d(p), np.atleast_1d(z), 1 / k, fs)
+        elif self.has_sos:
+            sos = np.array(self.sos, copy=True)
+            if np.any(sos[:, 0] == 0):
+                raise ValueError(
+                    "A second-order section has b0 = 0: the inverse is not causal"
+                )
+            inverted = np.hstack([sos[:, 3:], sos[:, :3]])
+            inverted /= inverted[:, 3:4]
+            inverse = Filter.from_sos(inverted, fs)
+        else:
+            b, a = self.ba
+            if b[0] == 0:
+                raise ValueError("b[0] = 0: the inverse filter is not causal")
+            inverse = Filter.from_ba(a / b[0], b / b[0], fs)
+        inverse.warning_if_complex = self.warning_if_complex
+        return inverse
 
     @property
     def ba(self) -> list[NDArray[np.float64 | np.complex128]]:
@@ -664,7 +899,10 @@ class Filter:
             will be filtered and the others will be bypassed (and returned).
             Default: `None`.
         activate_zi : bool, optional
-            Gives the zi to update the filter values. Default: `False`.
+            When `True`, the filter starts with the state left by the last call
+            and updates it, so that a signal can be filtered in blocks. The
+            filter starts at rest; `initialize_zi()` resets the state.
+            Default: `False`.
         zero_phase : bool, optional
             Uses zero-phase filtering on signal. Be aware that the filter
             is applied twice in this case. Default: `False`.
@@ -758,7 +996,8 @@ class Filter:
         use the function in the standard module.
 
         If this filter is iir, standard resampling is applied. If it is
-        fir, an efficient polyphase representation will be used.
+        fir, an efficient polyphase representation will be used and the delay
+        of half the filter order (rounded down) is compensated.
 
         NOTE: Beware that no additional lowpass filter is used in the
         resampling step which can lead to aliases or other effects if this
@@ -785,37 +1024,24 @@ class Filter:
             + f"AND upsampling (Up/Down: {fraction[0]}/{fraction[1]})"
         )
 
-        # Check if standard or polyphase representation is to be used
-        if self.is_fir:
-            polyphase = True
-        else:
-            if not hasattr(self, "ba"):
-                self.ba: list = list(sig.sos2tf(self.sos))
-            polyphase = False
-
         # Check if down- or upsampling is required
         if fraction[0] == 1:
             assert signal.sampling_rate_hz == self.sampling_rate_hz, (
                 "Sampling rates do not match"
-            )
-            new_time_data = _filter_and_downsample(
-                time_data=signal.time_data,
-                down_factor=fraction[1],
-                ba_coefficients=self.ba,
-                polyphase=polyphase,
             )
         elif fraction[1] == 1:
             assert signal.sampling_rate_hz * fraction[0] == self.sampling_rate_hz, (
                 "Sampling rates do not match. For the upsampler, the "
                 + """sampling rate of the filter should match the output's"""
             )
-            new_time_data = _filter_and_upsample(
-                time_data=signal.time_data,
-                up_factor=fraction[0],
-                ba_coefficients=self.ba,
-                polyphase=polyphase,
-            )
 
+        new_time_data = _filter_and_resample(
+            time_data=signal.time_data,
+            up_factor=fraction[0],
+            down_factor=fraction[1],
+            ba_coefficients=self.get_coefficients(FilterCoefficientsType.Ba),
+            is_fir=self.is_fir,
+        )
         new_sig = signal.copy_with_new_time_data(new_time_data)
         new_sig.sampling_rate_hz = new_sampling_rate_hz
         return new_sig
@@ -967,6 +1193,11 @@ class Filter:
             - zpk: tuple(z, p, k) with z, p, k of type
               NDArray[np.complex128] and float
 
+        Notes
+        -----
+        - A pure delay (leading zeros of a numerator) is kept in ba and sos, but
+          zpk cannot represent it: missing zeros are assumed at the origin.
+
         """
         if coefficients_mode == FilterCoefficientsType.Sos:
             if self.has_sos:
@@ -976,10 +1207,10 @@ class Filter:
                     "Order is above 500. Computing SOS might take a " + "long time",
                     stacklevel=2,
                 )
-            return sig.tf2sos(self.ba[0], self.ba[1])
+            return _ba_to_sos(self.ba[0], self.ba[1])
         elif coefficients_mode == FilterCoefficientsType.Ba:
             if self.has_sos:
-                return sig.sos2tf(self.sos)
+                return _sos_to_ba(self.sos)
             return deepcopy(self.ba)
         elif coefficients_mode == FilterCoefficientsType.Zpk:
             if self.has_zpk:
@@ -1002,7 +1233,7 @@ class Filter:
         """Prints all the filter parameters to the console."""
         print(self.metadata_str)
 
-    def __adapt_length_to_order(self, length_samples: int) -> int:
+    def _adapt_length_to_order(self, length_samples: int) -> int:
         """Extend the requested IR length when it is shorter than the filter
         order."""
         if self.order <= length_samples:
@@ -1015,288 +1246,6 @@ class Filter:
             stacklevel=3,
         )
         return new_length_samples
-
-    def plot_magnitude(
-        self,
-        length_samples: int,
-        range_hz: tuple[float, float] | None = (20.0, 20e3),
-        normalize: MagnitudeNormalization = MagnitudeNormalization.NoNormalization,
-        zero_phase: bool = False,
-        show_info_box: bool = True,
-        ax: Axes | None = None,
-    ) -> tuple[Figure, Axes]:
-        """Plots magnitude spectrum.
-        Change parameters of spectrum with set_spectrum_parameters.
-
-        Parameters
-        ----------
-        length_samples : int
-            Length of IR for magnitude plot. See notes for details.
-        range_hz : array-like with length 2, None, optional
-            Range for which to plot the magnitude response. Use None to avoid
-            setting any specific range. Default: [20, 20000].
-        normalize : MagnitudeNormalization, optional
-            Mode for normalization. Default: NoNormalization.
-        zero_phase : bool, optional
-            Plots magnitude for zero phase filtering. Default: `False`.
-        show_info_box : bool, optional
-            Shows an information box on the plot. Default: `True`.
-
-        ax : `matplotlib.axes.Axes`, None, optional
-            Axes to draw on, so that several plots can share one axis. A new
-            figure is created when None. Default: None.
-
-        Returns
-        -------
-        fig : `matplotlib.figure.Figure`
-            Figure.
-        ax : `matplotlib.axes.Axes`
-            Axes.
-
-        Notes
-        -----
-        - An IR of the filter is obtained by filtering a dirac impulse in the
-          case of IIR filters. For FIR filters, the taps are used and,
-          if necessary, zero-padded. The IR length determines the frequency
-          resolution.
-
-        """
-        length_samples = self.__adapt_length_to_order(length_samples)
-        ir = self.get_ir(length_samples=length_samples, zero_phase=zero_phase)
-        fig, ax = ir.plot_magnitude(range_hz, normalize, show_info_box=False, ax=ax)
-        if show_info_box:
-            txt = self.metadata_str
-            ax.text(
-                0.1,
-                0.5,
-                txt,
-                transform=ax.transAxes,
-                verticalalignment="top",
-                bbox=dict(boxstyle="round", facecolor="grey", alpha=0.75),
-            )
-        return fig, ax
-
-    def plot_group_delay(
-        self,
-        length_samples: int,
-        range_hz: tuple[float, float] | None = (20.0, 20e3),
-        show_info_box: bool = False,
-        ax: Axes | None = None,
-    ) -> tuple[Figure, Axes]:
-        """Plots group delay of the filter. Different methods are used for
-        FIR or IIR filters.
-
-        Parameters
-        ----------
-        length_samples : int
-            Length of ir for magnitude plot.
-        range_hz : array-like with length 2, None, optional
-            Range for which to plot the magnitude response. Pass None to avoid
-            setting any range. Default: [20, 20000].
-        show_info_box : bool, optional
-            Shows an information box on the plot. Default: `False`.
-
-        ax : `matplotlib.axes.Axes`, None, optional
-            Axes to draw on, so that several plots can share one axis. A new
-            figure is created when None. Default: None.
-
-        Returns
-        -------
-        fig : `matplotlib.figure.Figure`
-            Figure.
-        ax : `matplotlib.axes.Axes`
-            Axes.
-
-        """
-        length_samples = self.__adapt_length_to_order(length_samples)
-        if hasattr(self, "sos"):
-            ba = sig.sos2tf(self.sos)
-        else:
-            ba = self.ba
-        f, gd = _group_delay_filter(ba, length_samples, self.sampling_rate_hz)
-        gd *= 1e3
-        range_y: tuple[float, float] | None = None
-        if any(abs(gd) > 50):
-            range_y = (-2.0, 50.0)
-
-        if range_hz is not None:
-            inds = find_nearest_points_index_in_vector(range_hz, f)
-            f = f[inds[0] : inds[1]]
-            gd = gd[inds[0] : inds[1], ...]
-
-        fig, ax = general_plot(
-            x=f,
-            matrix=gd[..., None],
-            range_x=range_hz,
-            range_y=range_y,
-            ylabel="Group delay / ms",
-            ax=ax,
-        )
-        if show_info_box:
-            txt = self.metadata_str
-            ax.text(
-                0.1,
-                0.5,
-                txt,
-                transform=ax.transAxes,
-                verticalalignment="top",
-                bbox=dict(boxstyle="round", facecolor="grey", alpha=0.75),
-            )
-        return fig, ax
-
-    def plot_phase(
-        self,
-        length_samples: int,
-        range_hz: tuple[float, float] | None = (20.0, 20e3),
-        unwrap: bool = False,
-        show_info_box: bool = False,
-        ax: Axes | None = None,
-    ) -> tuple[Figure, Axes]:
-        """Plots phase spectrum.
-
-        Parameters
-        ----------
-        length_samples : int, optional
-            Length of IR for phase plot. See notes for details.
-        range_hz : array-like with length 2, None, optional
-            Range for which to plot the magnitude response.
-            Default: [20, 20000].
-        unwrap : bool, optional
-            Unwraps the phase to show. Default: `False`.
-        show_info_box : bool, optional
-            Shows an information box on the plot. Default: `False`.
-
-        ax : `matplotlib.axes.Axes`, None, optional
-            Axes to draw on, so that several plots can share one axis. A new
-            figure is created when None. Default: None.
-
-        Returns
-        -------
-        fig : `matplotlib.figure.Figure`
-            Figure.
-        ax : `matplotlib.axes.Axes`
-            Axes.
-
-        Notes
-        -----
-        - An IR of the filter is obtained by filtering a dirac impulse in the
-          case of IIR filters. For FIR filters, the taps are used and,
-          if necessary, zero-padded. The IR length determines the frequency
-          resolution.
-
-        """
-        length_samples = self.__adapt_length_to_order(length_samples)
-        ir = self.get_ir(length_samples=length_samples)
-        fig, ax = ir.plot_phase(range_hz, unwrap, ax=ax)
-        if show_info_box:
-            txt = self.metadata_str
-            ax.text(
-                0.1,
-                0.5,
-                txt,
-                transform=ax.transAxes,
-                verticalalignment="top",
-                bbox=dict(boxstyle="round", facecolor="grey", alpha=0.75),
-            )
-        return fig, ax
-
-    def plot_zp(
-        self,
-        show_info_box: bool = False,
-        ax: Axes | None = None,
-    ) -> tuple[Figure, Axes]:
-        """Plots zeros and poles with the unit circle.
-
-        Parameters
-        ----------
-        show_info_box : bool, optional
-            Shows an information box on the plot. Default: `False`.
-
-        ax : `matplotlib.axes.Axes`, None, optional
-            Axes to draw on, so that several plots can share one axis. A new
-            figure is created when None. Default: None.
-
-        Returns
-        -------
-        fig : `matplotlib.figure.Figure`
-            Figure.
-        ax : `matplotlib.axes.Axes`
-            Axes.
-
-        """
-        if self.has_zpk:
-            z, p, k = self.zpk
-        elif self.has_sos:
-            z, p, k = sig.sos2zpk(self.sos)
-        else:
-            # Ask explicitly if filter is very long
-            if self.order > 500:
-                warn(
-                    "Filter order is over 500. Computing zpk might take long",
-                    stacklevel=2,
-                )
-            z, p, k = sig.tf2zpk(self.ba[0], self.ba[1])
-        fig, ax = _zp_plot(z, p, ax=ax)
-        ax.text(
-            0.75,
-            0.91,
-            rf"$k={k:.1e}$",
-            transform=ax.transAxes,
-            verticalalignment="top",
-        )
-        if show_info_box:
-            txt = self.metadata_str
-            ax.text(
-                0.1,
-                0.5,
-                txt,
-                transform=ax.transAxes,
-                verticalalignment="top",
-                bbox=dict(boxstyle="round", facecolor="grey", alpha=0.75),
-            )
-        return fig, ax
-
-    def plot_taps(
-        self,
-        show_info_box: bool = False,
-        in_db: bool = False,
-        ax: Axes | None = None,
-    ) -> tuple[Figure, Axes]:
-        """Plots filter taps for an FIR filter. IIR filters will raise an
-        assertion error.
-
-        Parameters
-        ----------
-        show_info_box : bool, optional
-            Shows an information box on the plot. Default: `False`.
-        in_db : bool, optional
-            When True, the FIR coefficients are shown in dB. Default: `False`.
-
-        ax : `matplotlib.axes.Axes`, None, optional
-            Axes to draw on, so that several plots can share one axis. A new
-            figure is created when None. Default: None.
-
-        Returns
-        -------
-        fig : `matplotlib.figure.Figure`
-            Figure.
-        ax : `matplotlib.axes.Axes`
-            Axes.
-
-        """
-        assert self.is_fir, "Plotting taps is only valid for FIR filters"
-        t = np.arange(0, len(self)) / self.sampling_rate_hz
-        txt = self.metadata_str if show_info_box else None
-        return general_plot(
-            t,
-            to_db(self.ba[0], True) if in_db else self.ba[0],
-            log_x=False,
-            xlabel="Time / s",
-            ylabel="Taps / 1",
-            info_box=txt,
-            tight_layout=True,
-            ax=ax,
-        )
 
     # ======== Saving and export ==============================================
     def save_filter(self, path: str) -> Self:
@@ -1324,7 +1273,7 @@ class Filter:
         """
         return deepcopy(self)
 
-    def apply_gain(self, gain_db: float | NDArray[np.float64]) -> "Filter":
+    def apply_gain(self, gain_db: float | NDArray[np.float64]) -> Filter:
         """Return a copy of the filter with gain applied.
 
         Parameters
@@ -1355,7 +1304,7 @@ class Filter:
             filt.ba = [ba[0] * gain_linear, ba[1]]
         return filt
 
-    def resample_filter(self, new_sampling_rate_hz: int) -> "Filter":
+    def resample_filter(self, new_sampling_rate_hz: int) -> Filter:
         """Return a copy of the filter resampled by mapping its zpk
         representation to the s-plane and reapplying the bilinear transform
         to the new sampling rate. This approach can deliver satisfactory

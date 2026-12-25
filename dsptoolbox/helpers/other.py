@@ -35,6 +35,75 @@ def find_nearest_points_index_in_vector(
     return indexes
 
 
+def _pearson_r(x: NDArray[np.float64], y: NDArray[np.float64]) -> float:
+    """Pearson correlation coefficient of two vectors. The same as
+    `scipy.stats.pearsonr(x, y)[0]`, without the cost of its p-value.
+
+    """
+    if len(x) != len(y) or len(x) < 2:
+        raise ValueError("x and y must have the same length of at least 2")
+    x = x - np.mean(x)
+    y = y - np.mean(y)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = np.dot(x, y) / np.sqrt(np.dot(x, x) * np.dot(y, y))
+    return float(np.clip(r, -1.0, 1.0))
+
+
+def _fit_line(
+    x: NDArray[np.float64], y: NDArray[np.float64]
+) -> tuple[float, float, float]:
+    """Least-squares fit of a straight line to two vectors. The same as
+    `np.polyfit(x, y, 1)`, but from direct sums and with the correlation
+    coefficient of `_pearson_r`.
+
+    Returns
+    -------
+    slope : float
+    intercept : float
+    r : float
+        Pearson correlation coefficient of x and y.
+
+    """
+    if len(x) != len(y) or len(x) < 2:
+        raise ValueError("x and y must have the same length of at least 2")
+    mean_x, mean_y = np.mean(x), np.mean(y)
+    x = x - mean_x
+    y = y - mean_y
+    s_xx, s_xy = np.dot(x, x), np.dot(x, y)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        slope = s_xy / s_xx
+        r = s_xy / np.sqrt(s_xx * np.dot(y, y))
+    return (
+        float(slope),
+        float(mean_y - slope * mean_x),
+        float(np.clip(r, -1.0, 1.0)),
+    )
+
+
+def _pearson_r_growing(
+    x: NDArray[np.float64], y: NDArray[np.float64], lengths: NDArray[np.int_]
+) -> NDArray[np.float64]:
+    """Pearson correlation coefficients of the first `lengths` samples of two
+    vectors, from running sums in a single pass over the data.
+
+    """
+    lengths = np.asarray(lengths)
+    if np.min(lengths) < 2 or np.max(lengths) > min(len(x), len(y)):
+        raise ValueError("Every length must be between 2 and that of x and y")
+    # Without the mean, the running sums keep their precision
+    longest = np.max(lengths)
+    x = x[:longest] - np.mean(x[:longest])
+    y = y[:longest] - np.mean(y[:longest])
+    s_x, s_y, s_xx, s_yy, s_xy = (
+        np.cumsum(v)[lengths - 1] for v in (x, y, x * x, y * y, x * y)
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = (s_xy - s_x * s_y / lengths) / np.sqrt(
+            (s_xx - s_x**2 / lengths) * (s_yy - s_y**2 / lengths)
+        )
+    return np.clip(r, -1.0, 1.0)
+
+
 def find_frequencies_above_threshold(
     spec: NDArray[np.float64],
     f: NDArray[np.float64],
@@ -222,7 +291,7 @@ def _compute_number_frames(
         padding_samples = window_length - int(signal_length % step)
     else:
         padding_samples = 0
-        n_frames = int(np.ceil((signal_length - window_length) / step))
+        n_frames = max(0, (signal_length - window_length) // step + 1)
     return n_frames, padding_samples
 
 

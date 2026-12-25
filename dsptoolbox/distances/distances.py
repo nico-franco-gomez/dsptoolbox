@@ -21,44 +21,15 @@ from ._distances import (
 )
 
 
-def log_spectral(
+def _band_power_spectra(
     insig1: Signal,
     insig2: Signal,
-    method: SpectrumMethod = SpectrumMethod.WelchPeriodogram,
-    f_range_hz: tuple[float, float] | None = (20, 20000),
-    energy_normalization: bool = True,
-    spectrum_parameters: SpectrumParameters | None = None,
-) -> NDArray[np.float64]:
-    """Computes log spectral distance between two signals.
-
-    Parameters
-    ----------
-    insig1 : Signal
-        Signal 1.
-    insig2 : Signal
-        Signal 2.
-    method : SpectrumMethod, optional
-        Method to compute the spectrum. Default: WelchPeriodogram.
-    f_range_hz : tuple[float, float], None, optional
-        Range of frequencies in which to compute the distance. When `None`,
-        it is computed in all frequencies. Default: [20, 20000].
-    energy_normalization : bool, optional
-        When `True`, the observed part of the spectrum is energy-normalized.
-        Default: `True`.
-    spectrum_parameters : SpectrumParameters, optional
-        Parameters used for the spectrum of both signals. `method` overrides
-        the one it carries. Pass `None` for the defaults. Default: `None`.
-
-    Returns
-    -------
-    distances : NDArray[np.float64]
-        Log spectral distance per channel for the given signals.
-
-    References
-    ----------
-    - https://en.wikipedia.org/wiki/Log-spectral_distance
-
-    """
+    method: SpectrumMethod,
+    f_range_hz: tuple[float, float] | None,
+    spectrum_parameters: SpectrumParameters | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Power spectra of both signals in the requested band, both band edges
+    included. Returns frequencies, psd1, psd2 (frequency, channel)."""
     assert insig1.sampling_rate_hz == insig2.sampling_rate_hz, (
         "Sampling rates do not match"
     )
@@ -71,16 +42,16 @@ def log_spectral(
 
     fs_hz = insig1.sampling_rate_hz
     if f_range_hz is None:
-        f_range = np.array([0.0, fs_hz // 2])
+        f_range = np.array([0.0, fs_hz / 2])
     else:
         assert len(f_range_hz) == 2, (
-            "f_range_hz must only have a lower" + " and an upper limit"
+            "f_range_hz must only have a lower and an upper limit"
         )
         f_range = np.sort(f_range_hz)
-        assert f_range[1] <= fs_hz // 2, (
-            "Upper bound for " + "frequency must be smaller than the nyquist frequency"
+        assert f_range[1] <= fs_hz / 2, (
+            "Upper bound for frequency must not exceed the nyquist frequency"
         )
-        assert not any(f_range < 0), "Frequencies in range must be " + "positive"
+        assert not any(f_range < 0), "Frequencies in range must be positive"
     insig1 = insig1.with_spectrum_parameters(spectrum_parameters)
     insig2 = insig2.with_spectrum_parameters(spectrum_parameters)
     f, spec1 = insig1.get_spectrum()
@@ -93,20 +64,24 @@ def log_spectral(
         psd2 = psd2**2
 
     ids = find_nearest_points_index_in_vector(f_range, f)
-    f = f[ids[0] : ids[1]]
-
-    distances = np.zeros(insig1.number_of_channels)
-    for n in range(insig1.number_of_channels):
-        x = psd1[ids[0] : ids[1], n]
-        y = psd2[ids[0] : ids[1], n]
-        if energy_normalization:
-            x /= np.sum(x)
-            y /= np.sum(y)
-        distances[n] = _log_spectral_distance(x, y, f)
-    return distances
+    band = slice(ids[0], ids[1] + 1)
+    return f[band], psd1[band], psd2[band]
 
 
-def itakura_saito(
+def _normalized(
+    x: NDArray[np.float64], y: NDArray[np.float64], energy_normalization: bool
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Copies of both power spectra, each divided by its energy in the band
+    when requested."""
+    x = np.array(x, dtype=np.float64)
+    y = np.array(y, dtype=np.float64)
+    if energy_normalization:
+        x /= np.sum(x)
+        y /= np.sum(y)
+    return x, y
+
+
+def log_spectral(
     insig1: Signal,
     insig2: Signal,
     method: SpectrumMethod = SpectrumMethod.WelchPeriodogram,
@@ -114,8 +89,15 @@ def itakura_saito(
     energy_normalization: bool = True,
     spectrum_parameters: SpectrumParameters | None = None,
 ) -> NDArray[np.float64]:
-    """Computes itakura-saito measure between two signals. Beware that this
-    measure is not symmetric (x, y) != (y, x).
+    """Computes the log spectral distance between two signals: the RMS
+    level difference (in dB) of their power spectra over the frequency range,
+
+        sqrt( 1/(f_max - f_min) * integral( (10*log10(P1/P2))**2 df ) ).
+
+    Bins without energy are floored at the smallest positive float, so that
+    they give large but finite distances. Raw FFT spectra of noise-like
+    signals scatter strongly from bin to bin; Welch's method (the default)
+    gives a more stable measure.
 
     Parameters
     ----------
@@ -129,8 +111,64 @@ def itakura_saito(
         Range of frequencies in which to compute the distance. When `None`,
         it is computed in all frequencies. Default: [20, 20000].
     energy_normalization : bool, optional
-        When `True`, the observed part of the spectrum is energy-normalized.
-        Default: `True`.
+        When `True`, the observed part of each spectrum is energy-normalized,
+        so that a broadband level difference does not count. Default: `True`.
+    spectrum_parameters : SpectrumParameters, optional
+        Parameters used for the spectrum of both signals. `method` overrides
+        the one it carries. Pass `None` for the defaults. Default: `None`.
+
+    Returns
+    -------
+    distances : NDArray[np.float64]
+        Log spectral distance in dB per channel for the given signals.
+
+    References
+    ----------
+    - https://en.wikipedia.org/wiki/Log-spectral_distance
+
+    """
+    f, psd1, psd2 = _band_power_spectra(
+        insig1, insig2, method, f_range_hz, spectrum_parameters
+    )
+    distances = np.zeros(insig1.number_of_channels)
+    for n in range(insig1.number_of_channels):
+        x, y = _normalized(psd1[:, n], psd2[:, n], energy_normalization)
+        distances[n] = _log_spectral_distance(x, y, f)
+    return distances
+
+
+def itakura_saito(
+    insig1: Signal,
+    insig2: Signal,
+    method: SpectrumMethod = SpectrumMethod.WelchPeriodogram,
+    f_range_hz: tuple[float, float] | None = (20, 20000),
+    energy_normalization: bool = True,
+    spectrum_parameters: SpectrumParameters | None = None,
+) -> NDArray[np.float64]:
+    """Computes the Itakura-Saito divergence between the power spectra of two
+    signals, averaged over the frequency range:
+
+        1/(f_max - f_min) * integral( P1/P2 - ln(P1/P2) - 1 df ).
+
+    It is 0 for identical spectra. Beware that this measure is not
+    symmetric (x, y) != (y, x): peaks of `insig1` over `insig2` count much
+    more than dips. It is suited for comparing a measurement (`insig1`) to a
+    smooth model (`insig2`). Prefer `log_spectral` for general comparisons.
+
+    Parameters
+    ----------
+    insig1 : Signal
+        Signal 1.
+    insig2 : Signal
+        Signal 2.
+    method : SpectrumMethod, optional
+        Method to compute the spectrum. Default: WelchPeriodogram.
+    f_range_hz : tuple[float, float], None, optional
+        Range of frequencies in which to compute the distance. When `None`,
+        it is computed in all frequencies. Default: [20, 20000].
+    energy_normalization : bool, optional
+        When `True`, the observed part of each spectrum is energy-normalized,
+        so that a broadband level difference does not count. Default: `True`.
     spectrum_parameters : SpectrumParameters, optional
         Parameters used for the spectrum of both signals. `method` overrides
         the one it carries. Pass `None` for the defaults. Default: `None`.
@@ -145,49 +183,12 @@ def itakura_saito(
     - https://en.wikipedia.org/wiki/Itakura-Saito_distance
 
     """
-    assert insig1.sampling_rate_hz == insig2.sampling_rate_hz, (
-        "Sampling rates do not match"
+    f, psd1, psd2 = _band_power_spectra(
+        insig1, insig2, method, f_range_hz, spectrum_parameters
     )
-    assert insig1.number_of_channels == insig2.number_of_channels, (
-        "Signals have different channel numbers"
-    )
-    if spectrum_parameters is None:
-        spectrum_parameters = SpectrumParameters()
-    spectrum_parameters = spectrum_parameters.replace(method=method)
-
-    fs_hz = insig1.sampling_rate_hz
-    if f_range_hz is None:
-        f_range = np.array([0.0, fs_hz // 2])
-    else:
-        assert len(f_range_hz) == 2, (
-            "f_range_hz must only have a lower" + " and an upper limit"
-        )
-        f_range = np.sort(f_range_hz)
-        assert f_range[1] <= fs_hz // 2, (
-            "Upper bound for " + "frequency must be smaller than the nyquist frequency"
-        )
-        assert not any(f_range < 0), "Frequencies in range must be " + "positive"
-    insig1 = insig1.with_spectrum_parameters(spectrum_parameters)
-    insig2 = insig2.with_spectrum_parameters(spectrum_parameters)
-    f, spec1 = insig1.get_spectrum()
-    f, spec2 = insig2.get_spectrum()
-
-    psd1 = np.abs(spec1)
-    psd2 = np.abs(spec2)
-    if insig1.spectrum_scaling.is_amplitude_scaling():
-        psd1 = psd1**2
-        psd2 = psd2**2
-
-    ids = find_nearest_points_index_in_vector(f_range, f)
-    f = f[ids[0] : ids[1]]
-
     distances = np.zeros(insig1.number_of_channels)
     for n in range(insig1.number_of_channels):
-        x = psd1[ids[0] : ids[1], n]
-        y = psd2[ids[0] : ids[1], n]
-        if energy_normalization:
-            x /= np.sum(x)
-            y /= np.sum(y)
+        x, y = _normalized(psd1[:, n], psd2[:, n], energy_normalization)
         distances[n] = _itakura_saito_measure(x, y, f)
     return distances
 

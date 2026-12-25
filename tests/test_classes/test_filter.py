@@ -412,3 +412,283 @@ class TestFilterClass:
             continuation = f.filter_signal(second, activate_zi=True).time_data
             assert len(f.zi) == 3
             np.testing.assert_allclose(continuation, reference[1000:], atol=1e-8)
+
+
+class TestFilterStabilityMinimumPhaseInverse:
+    fs = 48000
+
+    def test_stable_and_minimum_phase(self):
+        # FIR: always stable; minimum phase only with zeros inside
+        assert dsp.Filter.from_ba([1.0, 0.5], [1.0], self.fs).is_stable
+        assert dsp.Filter.from_ba([1.0, 0.5], [1.0], self.fs).is_minimum_phase
+        assert not dsp.Filter.from_ba([0.5, 1.0], [1.0], self.fs).is_minimum_phase
+        # Pole outside / on the unit circle
+        assert not dsp.Filter.from_ba([1.0], [1.0, -1.5], self.fs).is_stable
+        assert not dsp.Filter.from_ba([1.0], [1.0, -1.0], self.fs).is_stable
+        assert dsp.Filter.from_ba([1.0], [1.0, -0.999], self.fs).is_stable
+        # Same answers for every representation
+        z, p, k = [0.5, -0.3 + 0.2j, -0.3 - 0.2j], [0.9, 0.2j, -0.2j], 2.0
+        for f in (
+            dsp.Filter.from_zpk(np.array(z), np.array(p), k, self.fs),
+            dsp.Filter.from_sos(sig.zpk2sos(z, p, k), self.fs),
+            dsp.Filter.from_ba(*sig.zpk2tf(z, p, k), self.fs),
+        ):
+            assert f.is_stable and f.is_minimum_phase
+        # Butterworth high-pass: zeros on the unit circle at DC
+        hp = dsp.Filter.from_sos(
+            sig.butter(4, 100, "highpass", fs=self.fs, output="sos"), self.fs
+        )
+        assert hp.is_stable
+        assert not hp.is_minimum_phase
+        assert dsp.filterbanks.pinking_filter(1000, self.fs).is_minimum_phase
+
+    @pytest.mark.parametrize("kind", ["ba", "sos", "zpk"])
+    def test_inverse(self, kind):
+        z, p, k = np.array([0.5, -0.6]), np.array([0.9, -0.2]), 0.7
+        f = {
+            "ba": lambda: dsp.Filter.from_ba(*sig.zpk2tf(z, p, k), self.fs),
+            "sos": lambda: dsp.Filter.from_sos(sig.zpk2sos(z, p, k), self.fs),
+            "zpk": lambda: dsp.Filter.from_zpk(z, p, k, self.fs),
+        }[kind]()
+        inv = f.get_inverse()
+        assert inv.is_stable and inv.is_minimum_phase
+        assert inv.has_sos == f.has_sos and inv.has_zpk == f.has_zpk
+        x = np.random.default_rng(0).standard_normal(2048)
+        y = f.filter_signal(dsp.Signal(None, x, self.fs)).time_data[:, 0]
+        back = inv.filter_signal(dsp.Signal(None, y, self.fs)).time_data[:, 0]
+        np.testing.assert_allclose(back, x, atol=1e-9)
+
+    def test_inverse_fir_and_errors(self):
+        f = dsp.Filter.from_ba([2.0, 1.0], [1.0], self.fs)
+        inv = f.get_inverse()
+        assert inv.is_iir
+        np.testing.assert_allclose(inv.ba[0], [0.5])
+        np.testing.assert_allclose(inv.ba[1], [1.0, 0.5])
+        with pytest.warns(UserWarning, match="not minimum phase"):
+            assert (
+                not dsp.Filter.from_ba([0.5, 1.0], [1.0], self.fs)
+                .get_inverse()
+                .is_stable
+            )
+        with pytest.raises(ValueError, match="causal"):  # pure delay: no finite zeros
+            dsp.Filter.from_ba([0.0, 1.0], [1.0], self.fs).get_inverse()
+
+    def test_inverse_pinking_is_flat(self):
+        pinking = dsp.filterbanks.pinking_filter(1000, self.fs)
+        f = np.geomspace(20, 20000, 30)
+        _, h = sig.sosfreqz(pinking.sos, f, fs=self.fs)
+        _, hi = sig.sosfreqz(pinking.get_inverse().sos, f, fs=self.fs)
+        np.testing.assert_allclose(np.abs(h * hi), 1.0, rtol=1e-9)
+
+
+class TestBiquadResponses:
+    fs_hz = 48000
+    frequency_hz = 6000.0
+    gain_db = 9.0
+    q = 1.7
+
+    def _prototype(self, eq_type, s):
+        """Analogue prototypes of the audio EQ cookbook (Bristow-Johnson), with
+        the frequency normalized to 1."""
+        t = dsp.BiquadEqType
+        q, a = self.q, 10 ** (self.gain_db / 40)
+        resonance = s**2 + s / q + 1
+        root = np.sqrt(a) / q * s
+        # Types without a gain in the cookbook: it scales the whole response
+        gain = a**2
+        return {
+            t.Lowpass: gain / resonance,
+            t.Highpass: gain * s**2 / resonance,
+            t.BandpassSkirt: gain * s / resonance,
+            t.BandpassPeak: gain * s / q / resonance,
+            t.Notch: gain * (s**2 + 1) / resonance,
+            t.Allpass: gain * (s**2 - s / q + 1) / resonance,
+            t.Peaking: (s**2 + s * a / q + 1) / (s**2 + s / a / q + 1),
+            t.Lowshelf: a * (s**2 + root + a) / (a * s**2 + root + 1),
+            t.Highshelf: a * (a * s**2 + root + 1) / (s**2 + root + a),
+        }[eq_type]
+
+    @pytest.mark.parametrize(
+        "eq_type",
+        [
+            dsp.BiquadEqType.Lowpass,
+            dsp.BiquadEqType.Highpass,
+            dsp.BiquadEqType.BandpassSkirt,
+            dsp.BiquadEqType.BandpassPeak,
+            dsp.BiquadEqType.Notch,
+            dsp.BiquadEqType.Allpass,
+            dsp.BiquadEqType.Peaking,
+            dsp.BiquadEqType.Lowshelf,
+            dsp.BiquadEqType.Highshelf,
+        ],
+    )
+    def test_second_order_types_match_their_prototype(self, eq_type):
+        """The bilinear transform maps the prototype exactly, with
+        `s = j tan(w/2) / tan(w0/2)`."""
+        filt = dsp.Filter.biquad(
+            eq_type, self.frequency_hz, self.gain_db, self.q, self.fs_hz
+        )
+        f = np.array([20.0, 500.0, 3000.0, 6000.0, 9000.0, 15000.0, 23000.0])
+        s = 1j * np.tan(np.pi * f / self.fs_hz)
+        s /= np.tan(np.pi * self.frequency_hz / self.fs_hz)
+        np.testing.assert_allclose(
+            filt.get_transfer_function(f).squeeze(),
+            self._prototype(eq_type, s),
+            atol=1e-10,
+        )
+
+    @pytest.mark.parametrize(
+        "eq_type, prototype",
+        [
+            (dsp.BiquadEqType.LowpassFirstOrder, lambda s: 1 / (1 + s)),
+            (dsp.BiquadEqType.HighpassFirstOrder, lambda s: s / (1 + s)),
+            (dsp.BiquadEqType.AllpassFirstOrder, lambda s: (1 - s) / (1 + s)),
+        ],
+    )
+    def test_first_order_types_match_their_prototype(self, eq_type, prototype):
+        filt = dsp.Filter.biquad(eq_type, self.frequency_hz, 0.0, 1.0, self.fs_hz)
+        f = np.array([20.0, 500.0, 6000.0, 15000.0, 23000.0])
+        s = 1j * np.tan(np.pi * f / self.fs_hz)
+        s /= np.tan(np.pi * self.frequency_hz / self.fs_hz)
+        np.testing.assert_allclose(
+            filt.get_transfer_function(f).squeeze(), prototype(s), atol=1e-10
+        )
+
+
+class TestFilterResamplingAndState:
+    fs_hz = 8000
+
+    @pytest.mark.parametrize("order, factor", [(30, 2), (31, 3), (48, 4)])
+    def test_fir_upsampling_equals_zero_stuffing_and_convolution(self, order, factor):
+        """The polyphase structure must give what upsampling with zeros and
+        filtering at the high rate gives, for all channels."""
+        filt = dsp.Filter.fir_filter(
+            order,
+            self.fs_hz / 2,
+            dsp.FilterPassType.Lowpass,
+            self.fs_hz * factor,
+        )
+        x = np.random.default_rng(0).normal(0, 0.1, (200, 2))
+        y = filt.filter_and_resample_signal(
+            dsp.Signal(None, x, self.fs_hz), self.fs_hz * factor
+        )
+        assert y.sampling_rate_hz == self.fs_hz * factor
+
+        expected = sig.upfirdn(filt.ba[0], x, up=factor, axis=0) * factor
+        # The delay of the filter is compensated (to the sample)
+        expected = expected[order // 2 :]
+        n = len(y) - order
+        np.testing.assert_allclose(y.time_data[:n], expected[:n], atol=1e-12)
+
+    def test_zero_phase_filtering_squares_the_magnitude(self):
+        """Forwards and backwards: |H|**2 and no phase, for IIR and FIR."""
+        n = 2048
+        x = np.zeros((n, 2))
+        x[n // 2] = [1.0, -0.5]
+        f = np.fft.rfftfreq(n, 1 / self.fs_hz)
+        for filt in (
+            dsp.Filter.iir_filter(3, 1000.0, dsp.FilterPassType.Lowpass, self.fs_hz),
+            dsp.Filter.fir_filter(30, 1000.0, dsp.FilterPassType.Lowpass, self.fs_hz),
+        ):
+            y = filt.filter_signal(dsp.Signal(None, x, self.fs_hz), zero_phase=True)
+            h = np.fft.rfft(np.roll(y.time_data, -(n // 2), axis=0), axis=0)
+            expected = np.abs(filt.get_transfer_function(f).squeeze()) ** 2
+            np.testing.assert_allclose(h[:, 0], expected, atol=1e-9)
+            np.testing.assert_allclose(h[:, 1], -0.5 * expected, atol=1e-9)
+
+    def test_filtering_of_selected_channels_leaves_the_others(self):
+        filt = dsp.Filter.iir_filter(2, 1000.0, dsp.FilterPassType.Lowpass, self.fs_hz)
+        x = np.random.default_rng(1).normal(0, 0.1, (300, 3))
+        y = filt.filter_signal(dsp.Signal(None, x, self.fs_hz), channels=[2, 0])
+        expected = x.copy()
+        for ch in (0, 2):
+            expected[:, ch] = sig.sosfilt(filt.sos, x[:, ch])
+        np.testing.assert_allclose(y.time_data, expected, atol=1e-13)
+
+    def test_group_delay_of_first_order_allpass(self):
+        """tau(w) = (1 - c**2) / (1 + 2 c cos(w) + c**2) samples for
+        H = (c + z^-1) / (1 + c z^-1)."""
+        c = 0.4
+        filt = dsp.Filter.from_ba([c, 1.0], [1.0, c], self.fs_hz)
+        f = np.array([10.0, 500.0, 2000.0, 3900.0])
+        w = 2 * np.pi * f / self.fs_hz
+        expected = (1 - c**2) / (1 + 2 * c * np.cos(w) + c**2)
+        np.testing.assert_allclose(
+            filt.get_group_delay(f, in_seconds=False).squeeze(), expected, rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            filt.get_group_delay(f).squeeze(), expected / self.fs_hz, rtol=1e-6
+        )
+
+
+class TestDelaysStatesAndResampling:
+    fs = 48000
+    x = np.random.default_rng(0).normal(0, 0.1, (200, 2))
+
+    @pytest.mark.parametrize("zeros", [0, 1, 2, 3])
+    def test_leading_zeros_survive_conversions(self, zeros):
+        """Leading zeros of the numerator are a delay."""
+        b = np.r_[np.zeros(zeros), 0.34, -0.12]
+        a = [1, -1.2, 0.61]
+        expected = sig.lfilter(b, a, self.x, axis=0)
+        filt = dsp.Filter.from_ba(b, a, self.fs)
+        sos = filt.get_coefficients(dsp.FilterCoefficientsType.Sos)
+        np.testing.assert_allclose(sig.sosfilt(sos, self.x, axis=0), expected)
+        back = dsp.Filter.from_sos(sos, self.fs)
+        b, a = back.get_coefficients(dsp.FilterCoefficientsType.Ba)
+        np.testing.assert_allclose(sig.lfilter(b, a, self.x, axis=0), expected)
+
+    def test_state_starts_at_rest(self):
+        """Blocks give the same as the whole signal, also the first one."""
+        signal = dsp.Signal(None, self.x, self.fs)
+        lowpass = dsp.FilterPassType.Lowpass
+        for filt in (
+            dsp.Filter.iir_filter(3, 1000, lowpass, self.fs),
+            dsp.Filter.from_ba(*sig.butter(3, 1000, fs=self.fs), self.fs),
+            dsp.Filter.fir_filter(20, 1000, lowpass, self.fs),
+            dsp.Filter.from_ba([0.5], [1.0], self.fs),
+        ):
+            expected = filt.filter_signal(signal).time_data
+            blocks = [
+                filt.filter_signal(
+                    dsp.Signal(None, block, self.fs), activate_zi=True
+                ).time_data
+                for block in np.split(self.x, [50, 60, 130])
+            ]
+            np.testing.assert_allclose(np.concatenate(blocks), expected, atol=1e-13)
+
+    @pytest.mark.parametrize("taps", [5, 24, 31, 32])
+    @pytest.mark.parametrize("factor", [2, 3, 4])
+    @pytest.mark.parametrize("length", [240, 241, 243])
+    def test_fir_resampling_compensates_the_same_delay(self, taps, factor, length):
+        """For any combination of lengths: (len(b) - 1) // 2 samples at the
+        higher rate."""
+        b = np.random.default_rng(1).normal(0, 0.1, taps)
+        x = np.random.default_rng(2).normal(0, 0.1, (length, 2))
+        delay = (taps - 1) // 2
+        filt = dsp.Filter.from_ba(b, [1.0], self.fs)
+
+        full = sig.oaconvolve(x, b[:, None], axes=0)
+        full = np.pad(full, ((0, delay), (0, 0)))
+        y = filt.filter_and_resample_signal(
+            dsp.Signal(None, x, self.fs), self.fs // factor
+        )
+        np.testing.assert_allclose(
+            y.time_data, full[delay : delay + length][::factor], atol=1e-14
+        )
+
+        stuffed = np.zeros((length * factor, 2))
+        stuffed[::factor] = factor * x
+        full = sig.oaconvolve(stuffed, b[:, None], axes=0)
+        full = np.pad(full, ((0, delay), (0, 0)))
+        y = filt.filter_and_resample_signal(
+            dsp.Signal(None, x, self.fs // factor), self.fs
+        )
+        np.testing.assert_allclose(
+            y.time_data, full[delay : delay + length * factor], atol=1e-14
+        )
+
+    def test_inverter(self):
+        filt = dsp.Filter.biquad(dsp.BiquadEqType.Inverter, 1000, 0.0, 1, self.fs)
+        y = filt.filter_signal(dsp.Signal(None, self.x, self.fs))
+        np.testing.assert_allclose(y.time_data, -self.x)

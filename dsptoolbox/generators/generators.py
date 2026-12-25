@@ -4,6 +4,8 @@ See measure.py for routines where the signals that are created here can be
 used
 """
 
+from warnings import warn
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -14,7 +16,7 @@ from ..helpers.frequency_conversion import _frequency_weighting
 from ..helpers.gain_and_level import _fade, _normalize
 from ..helpers.other import _pad_trim
 from ..helpers.rng import RngLike, _get_rng
-from ..standard.enums import FadeType
+from ..standard.enums import FadeType, FilterCoefficientsType
 from ._generators import _sync_log_chirp
 from .enums import ChirpType, NoiseType, WaveForm
 
@@ -85,6 +87,8 @@ def noise(
     assert number_of_channels >= 1, "At least one channel should be generated"
 
     l_samples = int(length_seconds * sampling_rate_hz + 0.5)
+    if l_samples < 2:
+        raise ValueError("Noise length must be at least two samples")
     f = np.fft.rfftfreq(l_samples, 1 / sampling_rate_hz)
 
     if padding_end_seconds != 0:
@@ -100,7 +104,7 @@ def noise(
     # Set to 15 Hz to cover whole audible spectrum but without
     # numerical instabilities because of large values in lower
     # frequencies
-    id_low = np.argmin(np.abs(f - 15))
+    id_low = max(1, np.argmin(np.abs(f - 15)))
     mag[0] = 0
     if type_of_noise != NoiseType.White and type_of_noise != 0.0:
         mag[:id_low] *= 1e-20
@@ -446,8 +450,9 @@ def oscillator(
     number_of_channels : int, optional
         Number of channels to be created. Default: 1.
     uncorrelated : bool, optional
-        When `True`, each channel gets a random phase shift so that the signals
-        are not perfectly correlated. Default: `False`.
+        When `True`, each channel starts at a random phase of the period, so
+        that the signals are not perfectly correlated. The waveform stays the
+        same. Default: `False`.
     fade : FadeType, optional
         Type of fade done on the generated signal. By default, 5% of signal
         length (without the padding in the end) is faded at the beginning and
@@ -485,49 +490,31 @@ def oscillator(
         "Cutoff frequency must be between 0 and the nyquist frequency!"
     )
 
+    # Phase of the fundamental. That of each harmonic is a multiple of it, so that
+    # a phase shift is a time shift and retains the waveform
+    phase = 2 * np.pi * frequency_hz / sampling_rate_hz * n
     if uncorrelated:
-        phase_shift = _get_rng(rng).uniform(-np.pi, np.pi, (number_of_channels))[
-            None, ...
-        ]
-    else:
-        phase_shift = np.zeros(number_of_channels)[None, ...]
+        phase += _get_rng(rng).uniform(-np.pi, np.pi, number_of_channels)
 
     # Get waveforms
     td = np.zeros((l_samples, number_of_channels))
     k = 1
     match mode:
         case WaveForm.Harmonic:
-            td = np.sin(2 * np.pi * frequency_hz / sampling_rate_hz * n + phase_shift)
+            td = np.sin(phase)
         case WaveForm.Square:
             while (2 * k - 1) * frequency_hz < harmonic_cutoff_hz:
-                td += np.sin(
-                    np.pi * 2 * (2 * k - 1) * frequency_hz / sampling_rate_hz * n
-                    + phase_shift
-                ) / (2 * k - 1)
+                td += np.sin((2 * k - 1) * phase) / (2 * k - 1)
                 k += 1
             td *= 4 / np.pi
         case WaveForm.Sawtooth:
             while k * frequency_hz < harmonic_cutoff_hz:
-                td += (
-                    np.sin(
-                        np.pi * 2 * k * frequency_hz / sampling_rate_hz * n
-                        + phase_shift
-                    )
-                    / k
-                    * (-1) ** k
-                )
+                td += np.sin(k * phase) / k * (-1) ** k
                 k += 1
             td *= -(2 / np.pi)
         case WaveForm.Triangle:
             while (2 * k - 1) * frequency_hz < harmonic_cutoff_hz:
-                td += (
-                    np.sin(
-                        np.pi * 2 * (2 * k - 1) * frequency_hz / sampling_rate_hz * n
-                        + phase_shift
-                    )
-                    / (2 * k - 1) ** 2
-                    * (-1) ** k
-                )
+                td += np.sin((2 * k - 1) * phase) / (2 * k - 1) ** 2 * (-1) ** k
                 k += 1
             td *= -8 / np.pi**2
         case _:
@@ -557,3 +544,222 @@ def oscillator(
     # Signal
     harmonic_sig = Signal(None, td, sampling_rate_hz)
     return harmonic_sig
+
+
+# ======== Coloured noise from filtered white noise ==========================
+
+# The pinking filter's slowest pole is at 0.998655: its transient decays
+# below -120 dB within ~10300 samples. The noise is generated with this
+# lead, which is discarded, so that the output is stationary from its start.
+_PINKING_WARM_UP_SAMPLES = 10_300
+
+
+def _filtered_noise(
+    length_seconds: float,
+    sampling_rate_hz: int,
+    rms_dbfs: float,
+    number_of_channels: int,
+    fade: FadeType | None,
+    fade_length_seconds: float,
+    rng: RngLike,
+    stages: int,
+) -> Signal:
+    """Gaussian white noise filtered by the pinking filter (`stages > 0`),
+    by its inverse (`stages < 0`), or not at all (`stages == 0`); normalized
+    to the RMS level."""
+    assert sampling_rate_hz is not None, "Sampling rate can not be None"
+    assert length_seconds > 0, "Length has to be positive"
+    assert number_of_channels >= 1, "At least one channel should be generated"
+    assert fade_length_seconds >= 0, "Fade length cannot be negative"
+    l_samples = int(length_seconds * sampling_rate_hz + 0.5)
+    if l_samples < 2:
+        raise ValueError("Noise length must be at least two samples")
+
+    generator = _get_rng(rng)
+    lead = _PINKING_WARM_UP_SAMPLES * abs(stages)
+    vec = generator.standard_normal((l_samples + lead, number_of_channels))
+
+    if stages != 0:
+        from scipy.signal import sosfilt
+
+        from ..filterbanks.filters import pinking_filter
+
+        # Normalization frequency is irrelevant: the RMS is set afterwards
+        pinking = pinking_filter(min(1000.0, sampling_rate_hz / 4), sampling_rate_hz)
+        filt = pinking if stages > 0 else pinking.get_inverse()
+        sos = filt.get_coefficients(FilterCoefficientsType.Sos)
+        for _ in range(abs(stages)):
+            vec = sosfilt(sos, vec, axis=0)
+        vec = vec[lead:]
+
+    vec = _normalize(vec, dbfs=rms_dbfs, peak_normalization=False, per_channel=True)
+    if fade is not None and fade_length_seconds > 0:
+        for at_start in (True, False):
+            vec = _fade(
+                s=vec,
+                length_seconds=fade_length_seconds,
+                mode=fade,
+                sampling_rate_hz=sampling_rate_hz,
+                at_start=at_start,
+            )
+    if np.max(np.abs(vec)) > 1.0:
+        warn(
+            "The noise exceeds full scale (peaks above 0 dBFS): lower the RMS level",
+            stacklevel=3,
+        )
+    return Signal(None, vec, sampling_rate_hz)
+
+
+_COLOURED_NOISE_PARAMETERS = """
+    Parameters
+    ----------
+    length_seconds : float
+        Length of the generated signal in seconds.
+    sampling_rate_hz : int
+        Sampling rate in Hz.
+    rms_dbfs : float, optional
+        RMS level of each channel in dBFS (`20*log10(rms)`, a full-scale
+        sine has -3.01 dBFS). Default: -20.
+    number_of_channels : int, optional
+        Number of channels (with independent noise). Default: 1.
+    fade : FadeType, None, optional
+        Fade at the beginning and end. Pass None for no fade. Default: None.
+    fade_length_seconds : float, optional
+        Length of each fade. Default: 0.01.
+    rng : numpy.random.Generator, int, None, optional
+        Random number generator or seed to use, so that the output can be
+        reproduced. Pass None to use a new, unpredictably seeded generator.
+        Default: None.
+
+    Returns
+    -------
+    `Signal`
+        Noise signal.
+"""
+
+
+def white_noise(
+    length_seconds: float,
+    sampling_rate_hz: int,
+    rms_dbfs: float = -20.0,
+    number_of_channels: int = 1,
+    fade: FadeType | None = None,
+    fade_length_seconds: float = 0.01,
+    rng: RngLike = None,
+) -> Signal:
+    return _filtered_noise(
+        length_seconds,
+        sampling_rate_hz,
+        rms_dbfs,
+        number_of_channels,
+        fade,
+        fade_length_seconds,
+        rng,
+        0,
+    )
+
+
+def pink_noise(
+    length_seconds: float,
+    sampling_rate_hz: int,
+    rms_dbfs: float = -20.0,
+    number_of_channels: int = 1,
+    fade: FadeType | None = None,
+    fade_length_seconds: float = 0.01,
+    rng: RngLike = None,
+) -> Signal:
+    return _filtered_noise(
+        length_seconds,
+        sampling_rate_hz,
+        rms_dbfs,
+        number_of_channels,
+        fade,
+        fade_length_seconds,
+        rng,
+        1,
+    )
+
+
+def red_noise(
+    length_seconds: float,
+    sampling_rate_hz: int,
+    rms_dbfs: float = -20.0,
+    number_of_channels: int = 1,
+    fade: FadeType | None = None,
+    fade_length_seconds: float = 0.01,
+    rng: RngLike = None,
+) -> Signal:
+    return _filtered_noise(
+        length_seconds,
+        sampling_rate_hz,
+        rms_dbfs,
+        number_of_channels,
+        fade,
+        fade_length_seconds,
+        rng,
+        2,
+    )
+
+
+def blue_noise(
+    length_seconds: float,
+    sampling_rate_hz: int,
+    rms_dbfs: float = -20.0,
+    number_of_channels: int = 1,
+    fade: FadeType | None = None,
+    fade_length_seconds: float = 0.01,
+    rng: RngLike = None,
+) -> Signal:
+    return _filtered_noise(
+        length_seconds,
+        sampling_rate_hz,
+        rms_dbfs,
+        number_of_channels,
+        fade,
+        fade_length_seconds,
+        rng,
+        -1,
+    )
+
+
+white_noise.__doc__ = (
+    """Gaussian white noise (flat power spectral density).
+"""
+    + _COLOURED_NOISE_PARAMETERS
+)
+pink_noise.__doc__ = (
+    """Pink noise (-3 dB/octave): Gaussian white noise filtered with
+    `filterbanks.pinking_filter()`.
+
+    Notes
+    -----
+    - The pinking filter approximates the slope over the audible range; it
+      flattens towards very low frequencies.
+    - The filter's start-up transient is discarded, so the noise is
+      stationary from its first sample.
+"""
+    + _COLOURED_NOISE_PARAMETERS
+)
+red_noise.__doc__ = (
+    """Red (Brownian) noise (-6 dB/octave): Gaussian white noise filtered
+    twice with `filterbanks.pinking_filter()`.
+
+    Notes
+    -----
+    - Unlike integrated white noise, the slope flattens towards very low
+      frequencies (no DC drift).
+    - The filters' start-up transients are discarded.
+"""
+    + _COLOURED_NOISE_PARAMETERS
+)
+blue_noise.__doc__ = (
+    """Blue noise (+3 dB/octave): Gaussian white noise filtered with the
+    inverse of `filterbanks.pinking_filter()` (stable, since the pinking
+    filter is minimum phase).
+
+    Notes
+    -----
+    - The filter's start-up transient is discarded.
+"""
+    + _COLOURED_NOISE_PARAMETERS
+)

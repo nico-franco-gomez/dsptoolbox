@@ -16,7 +16,7 @@ $RepositoryRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location -LiteralPath $RepositoryRoot
 
 $PackageName = "dsptoolbox"
-$SupportedPythonTags = @("311", "312", "313", "314")
+$SupportedPythonTags = @("311", "312", "313", "314", "315")
 
 function Invoke-Checked {
     param(

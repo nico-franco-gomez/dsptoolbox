@@ -8,6 +8,351 @@ The format is based on `Keep a
 Changelog <http://keepachangelog.com/en/1.0.0/>`__ and this project
 adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 
+`0.12.0 <https://pypi.org/project/dsptoolbox/0.12.0>`_ -
+---------------------
+Added
+~~~~~
+- Support for Python 3.15, with wheels for all platforms
+- Rust implementations of `process_block` for all structures of ``realtime``
+- `FadeType.RaisedCosine`: half of a Hann window (zero slope at both ends)
+  for the fades of signals and generators
+- `transforms.cepstrum(..., remove_delay=True)` removes the linear phase of
+  an integer delay before the complex cepstrum and returns the delays;
+  `from_complex_cepstrum(..., delay_samples=...)` applies them again (as
+  MATLAB's `cceps`/`icceps`)
+- `Filter.high_order_eq`: minimum-phase peaking, low-shelf and high-shelf
+  equalizers of any order from Butterworth, Bessel, Chebyshev or elliptic
+  prototypes. The gain at the corner of a shelf is half of its gain (in dB), and
+  `q` scales the quality factor of its sharpest section
+- `transfer_functions.window_frequency_dependent`: `center_samples` sets the
+  position of the window; `cycles` can be a fraction, and the default of
+  `end_window_value_db` is -60 instead of -50. It is computed with a few
+  FFTs per octave instead of a sum for each frequency: 14 ms instead of 4 s (0.7 s
+  with numba) for 0.5 s at 48 kHz. Numba is no longer used for it. The window
+  lengths are not rounded to samples any more, and the value at 0 Hz is the sum
+  of the IR instead of 0
+- `Filter.is_stable` (all poles inside the unit circle) and
+  `Filter.is_minimum_phase` (all zeros inside the unit circle). The roots are
+  taken from the zpk representation, per second-order section, or from ba
+- `Filter.get_inverse()` returns `1 / H(z)` in the filter's own
+  representation (zpk, sos or ba) and warns when the inverse is unstable
+- `generators.white_noise`, `pink_noise`, `red_noise` and `blue_noise`:
+  Gaussian white noise filtered with `filterbanks.pinking_filter` (twice for
+  red noise, its inverse for blue noise), set by its RMS level. The filters'
+  start-up transients are discarded
+- Modal analysis in ``room_acoustics``: `identify_modes` finds the modes of a
+  multi-input, multi-output FRF matrix with the estimators `CMIF`,
+  `MatrixPencil`, `LSCF` (PolyMAX for several inputs) or `AutoRegressive`. The
+  parametric estimators use a stabilization over model orders
+  (`StabilityCriteria`); `iter_poles` yields the poles of every order
+- `VectorFitting` estimator for the modal analysis: relaxed (fast) vector
+  fitting with common poles for all FRFs. It works on impulse responses or
+  spectra, stays well conditioned for closely-spaced modes and drops weak
+  poles by their peak magnitude
+- `ModalModel.to_parallel_filter` gives a `realtime.ParallelFilter` with one
+  section per mode: by impulse invariance from the residues, or with the
+  numerators and an FIR part fitted to an impulse response for the fixed poles
+- `modal_residues` in ``room_acoustics``: least-squares frequency-domain fit of
+  the residues of given poles, with residual terms for out-of-band modes. The
+  resulting `ModalModel` gives the modal parameters, frequency responses and
+  impulse responses
+- The frequency-domain modal analysis (`CMIF`, `LSCF`, `VectorFitting` and
+  `modal_residues`) accepts complex `Spectrum` objects (e.g., from
+  `compute_transfer_function`) besides impulse responses
+- `iter_poles` yields `OrderPoles` with the mask of poles that were reflected
+  inside the unit circle; `ModeIdentification.stabilization` holds
+  `StabilizationOrder` entries with the same information
+- `stabilize_poles` in ``room_acoustics``: the stabilization step of
+  `identify_modes` for the poles from `iter_poles`, so that other criteria can be
+  tried without estimating the poles again
+- `AutoRegressive` estimator: optional frequency warping (`warping_factor`)
+- `ArmaMethod.MatrixPencil` and `ArmaMethod.LSCF` for `filterbanks.arma`. These
+  filters are always stable and are created from zeros, poles and gain
+  (second-order sections) instead of polynomial coefficients
+- `pencil_fraction` parameter of `filterbanks.arma`
+- `filterbanks.arma` reflects unstable poles inside the unit circle for every
+  method, so the filter is always stable. For the methods with polynomial
+  coefficients, the gain is corrected to keep the magnitude response and the
+  filter is then created from zeros, poles and gain. `SteiglitzMcBride` also
+  reflects unstable poles in every iteration, so it no longer diverges
+- `AbsorptionMaterial` in ``room_acoustics``: absorption coefficients of common
+  materials in octave bands, a selection from the database of pyroomacoustics
+- `Directivity`, `DirectivityPattern` and `Orientation` in ``room_acoustics``:
+  first-order directivities (omnidirectional, cardioids, figure-of-eight or any
+  custom coefficient). Pattern and orientation can be different for each octave
+  band. `generate_synthetic_rir` regards them with
+  `source_directivity` and `receiver_directivity`
+- `TabulatedDirectivity` in ``room_acoustics``: gains over the angle for each
+  octave band, from any model or from polar measurements
+  (`TabulatedDirectivity.from_polar_measurement`)
+- `room_acoustics.generate_synthetic_rir` returns the contribution of each
+  octave band with `return_bands=True`
+- `Wall`, `ShoeboxRoom.set_wall_absorption` and the parameter `wall_absorption`
+  of `ShoeboxRoom`: absorption of each wall from materials or coefficients. The
+  results of each band are in `ShoeboxRoom.wall_absorption` (`WallAbsorption`).
+  Coefficients of 0 and 1 are possible
+
+Bugfix
+~~~~~~
+- `minimum_phase`, `min_phase_ir` and `transforms.cepstrum` returned only NaN if
+  the spectrum had an exact zero in one bin (e.g., a pulse without DC, or
+  silence)
+- `latency` of several channels against the first one (without a second signal)
+  returned the delays in reverse order
+- `realtime.FIRUniformPartitioned` with more than one channel: all channels
+  shared one position in the buffer, so that every output was wrong
+- `room_acoustics.generate_synthetic_rir`:
+
+  - the coefficients of the detailed absorption for north and south were used for
+    the walls perpendicular to x, and those for east and west for the ones
+    perpendicular to y
+  - with detailed absorption, every band ended with the mean reverberation time,
+    so that long decays of single bands were cut off. All reflections
+    within the total length are now regarded, with and without detailed absorption
+  - reflections that arrive in the same sample are added. Before, some of them
+    were lost
+  - the noise tail also works with detailed absorption, with the reverberation
+    time of each band, as well as a single band for all walls
+  - the noise tail was `nan` when no reflection arrived close to its start
+
+- `ShoeboxRoom` updates `schroeders_frequency` and `critical_distance_m` with
+  the absorption of the walls, and `check_if_in_room` rejects negative
+  coordinates
+- ``import dsptoolbox`` no longer loads matplotlib and seaborn: they are only
+  loaded with the first plot. This saves the import time, above all on a new
+  computer, where matplotlib first looks for all fonts. The default plotting
+  style is also applied with the first plot, and keeps settings that were
+  changed before. Call `plots.use_default_style()` to have it earlier, e.g.,
+  for figures that are created with matplotlib and passed as `ax`
+- `transforms.cwt(..., synchrosqueezed=True)` (Python and Rust): high
+  frequencies appeared too low (12 kHz at 7.6 kHz for 48 kHz), since the
+  instantaneous frequency came from central differences. It now comes from the
+  phase steps between samples, which are exact up to Nyquist. The level no
+  longer grows with the number of frequencies: a sinusoid has the level of the
+  scalogram without squeezing. Scales no longer cancel partly at high
+  frequencies, and coarse frequency vectors no longer lose energy.
+  `apply_synchrosqueezed_normalization` gives the density of Eq. (2.4) of the
+  reference; before, its weights did not fit the normalization of the wavelets.
+  It also needs only about a third of the memory
+- `transforms.cepstrum` computed the complex cepstrum from the principal
+  value of the phase, which is wrong whenever the phase wraps (any delay,
+  most measured responses). It now uses the unwrapped phase and a two-sided
+  spectrum, so that `from_complex_cepstrum` inverts it exactly
+- `transfer_functions.trim_ir` failed with ``ValueError: cannot convert float
+  NaN to integer`` for impulse responses shorter than about 20 ms after the
+  impulse (the noise floor came from an empty tail). Such IRs are now only
+  trimmed at the beginning, with a warning; the safety distance to the noise
+  floor is skipped without enough noise after the end or for digital silence
+- `transfer_functions.compute_transfer_function` returned the square root of
+  the transfer function (gain and phase) and of the coherence for signals
+  with an amplitude spectrum scaling, such as the default ``FFTBackward``:
+  Welch's method took the square root of the auto- and cross-spectra. They
+  are now always computed as power spectra
+- `distances.log_spectral` integrated the squared level difference over
+  frequency without dividing by the bandwidth, so it returned the log
+  spectral distance multiplied by sqrt(bandwidth in Hz) (about 141 for the
+  default 20 Hz - 20 kHz). It now returns the RMS level difference in dB.
+  `distances.itakura_saito` is averaged over the band in the same way and
+  uses the natural logarithm of its definition. Both include the upper band
+  edge and floor bins without energy, so they no longer give `inf` or `nan`
+- `Spectrum.apply_octave_smoothing` clips the smoothed magnitudes at zero, as
+  `Signal` already did. Round-off of the FFT convolution made magnitude
+  spectra with a large dynamic range slightly negative, which raised an
+  `AssertionError` (e.g., for measurements at high sampling rates)
+- `transforms.warp_filter` failed with a `TypeError` for every warping factor:
+  the gain correction used the `WarpingFactor` instead of its numeric value
+- `room_acoustics.reverb_time` (and the bass ratio in `descriptors`): the
+  compensation for the energy after the end of the impulse response used the
+  slope of the fitted decay as its intercept and vice versa, and was computed
+  for the intersection with the noise instead of for the end of the integrated
+  signal. Reverberation times change, above all for impulse responses that end
+  before the decay is over or with a noise floor less than about 50 dB below
+  the start of the decay
+- `transfer_functions.trim_ir` and the automatic trimming in `room_acoustics`
+  no longer depend on the level of the impulse response. With a peak clearly
+  above 1, or in low frequency bands, often only the first few milliseconds
+  were kept, which gave much too short reverberation times
+- `transfer_functions.trim_ir` could return an end after the last sample for
+  impulse responses that stop before their decay is over. With automatic
+  trimming, `room_acoustics.reverb_time` then failed with an `IndexError`
+- `room_acoustics.generate_synthetic_rir` failed with an `IndexError` for rooms
+  with one side much longer than another (e.g., 9 x 5 x 2.5 m): the most distant
+  image sources arrived after the end of the computed vector. With numba
+  installed, it wrote outside of the array instead, without an error
+- Welch's method (spectra, cross-spectral matrix and
+  `transfer_functions.compute_transfer_function`) no longer averages a last
+  frame that is filled up with zeros. It lowered the level (by 0.25 dB with 8
+  frames), and its edge spread sines over all frequencies, with a coherence that
+  was much too high
+- `lufs_integrated` left out the last block if the signal ended with it, and
+  returned `NaN` for a signal of exactly one block (400 ms)
+- `SpectrumAverageMethod.Median` gave levels that were too high by about the
+  number of averaged frames (7 dB with 8 frames, 17 dB with 80), and complex
+  numbers for power spectra
+- `realtime.ParallelFilter` creates its sections at instantiation: one per
+  complex pole in the given order, followed by the real poles in pairs.
+  `set_coefficients` follows this order (before, the order of `zpk2sos`) and
+  no longer needs a previous call to `fit_to_ir`
+- The CMIF is now computed from the SVD of the FRF matrix H(omega) at every
+  frequency (outputs x inputs) instead of an auxiliary matrix built from the
+  spectra. Impulse responses are no longer truncated to 1 second
+- `spectral_deconvolve` computes both spectra with exactly the length of the
+  inverse FFT. Before, they were zero-padded to a fast FFT length while the
+  inverse FFT used the signal length, which shifted and smeared the impulse
+  response for most lengths (with and without `padding`). The signals'
+  spectrum parameters (e.g., scaling) no longer affect the result
+- The cross-spectral matrix of `Signal.get_csm` always contains squared
+  quantities (breaking for the amplitude scalings, such as the default
+  ``FFTBackward``): the square root that was taken halved the phase between the
+  channels and gave wrong levels and positions in all frequency-domain
+  beamformers. `AmplitudeSpectrum` now gives the same matrix as
+  `PowerSpectrum`. With the FFT method, the physical scalings were computed
+  for about a quarter of the length, and DC and the last bin were halved for all
+  scalings
+- Welch's method with `AmplitudeSpectrum` or `AmplitudeSpectralDensity` took the
+  square root of the scaling factor. The level was wrong by a factor that
+  depends on the window length (19 for 1024 samples)
+- Welch's method and the spectrogram remove the mean of each frame before the
+  window is applied. Before, a constant offset leaked into the next bins
+- Welch's method with an odd window length halved the last bin, which is not
+  Nyquist
+- The spectrogram with `padding=False` only contains complete frames (breaking).
+  The last ones were filled up with zeros. Signals shorter than the window raise
+  an error
+- `generators.oscillator` with `uncorrelated=True` retains the waveform: the random
+  phase of each channel is now a time shift. It was the same for all harmonics,
+  which deformed square, triangle and sawtooth waves
+- `spectrum_parameters.smoothing` is also applied with Welch's method; it was
+  ignored. The smoothing of plots was ignored for power scalings
+- `transforms.istft` failed or was wrong for overlaps that are no integer number
+  of samples, without overlap, for odd window lengths and for
+  the scalings `AmplitudeSpectrum` and `AmplitudeSpectralDensity`. Power
+  scalings raise an error, since they contain no phase
+- `Signal.get_spectrogram` returned an outdated result after the cache was
+  deactivated
+- `Spectrum.to_signal` treated the spectra of signals with an odd length as if
+  they had an even one: the result was a sample shorter and distorted
+- `Spectrum.get_interpolated_spectrum` failed with `Extend` for the linear
+  scheme. For the complex domains, the values outside of the range had a wrong
+  phase or none
+- `Spectrum.trim` raised an `IndexError` for a lower limit above the range
+- `transfer_functions.average_irs(..., time_average=False)` was wrong for
+  lengths that are not fast for the FFT
+- `tools.reconstruct_from_framed_signal` and `tools.fractional_octave_smoothing`
+  modified the window (and the frames) of the caller
+- `activate_zi=True` of `Filter`, `FilterBank` and `LRFilterBank` starts at rest
+  (breaking). The states were initialized for a constant input of 1, so that
+  the first block contained a large transient. Filtering in blocks now gives the
+  same as filtering the whole signal
+- The conversions between second-order sections and polynomials keep leading
+  zeros of a numerator. They were lost, i.e., the filter had less delay, among
+  others in `realtime.IIRFilter.from_filter` and `realtime.ParallelFilter`
+- FIR resampling with `Filter.filter_and_resample_signal` and the crossovers
+  compensates the same delay for all lengths, `(len(b) - 1) // 2` samples at the
+  higher rate, and returns `ceil(length * ratio)` samples
+- `BiquadEqType.Inverter` did not invert the signal
+- `realtime.ParallelFilter.fit_to_ir` left out the first numerator coefficient
+  of each section since the last changes, and placed the coefficients of the
+  FIR part wrongly with `fir_offset_ms`
+- `realtime.LatticeLadderFilter.from_filter` ignored `a[0]`, which made it
+  unstable for `Filter.biquad`, and the gain of FIR filters. Numerator and
+  denominator can have different lengths
+- `filterbanks.linkwitz_riley_crossovers` of second order with `zero_phase=True`
+  did not add up to a flat response (-6 dB at the crossover)
+- `GammaToneFilterBank.reconstruct` returned only `NaN`
+- Crossovers with `activate_zi=True` and `downsample=True` failed the first time
+  and then ignored the states
+- `effects.Compressor`: attack and release times were swapped, and the downward
+  soft knee amplified instead of attenuating. The level is now taken from the
+  level detector, which was computed without being used, so that the gain no
+  longer follows the waveform. The results change
+- `effects.get_frequency_from_musical_rhythm` and
+  `effects.get_time_period_from_musical_rhythm` were only right for 60 bpm: a
+  faster tempo gave a lower frequency. `'32th'` was taken as a triplet
+- Effects and `Signal.normalize` returned `NaN` (or raised an error) for
+  channels without signal. They stay silent now
+- `mix_percent` of `effects.Distortion` had no effect on hard distortions, since
+  each part was scaled to the full peak level after mixing
+- The static mode of `effects.SpectralSubtractor` used the magnitude of the noise
+  as its power, so that the result depended on the level of the signal
+- `effects.LFO` with a smoothed square wave has an amplitude of 1 (before, up
+  to 1.55)
+- The soft clip of `effects.Distortion` saturates at high levels. It folded back,
+  since the input of the cubic function was not limited
+- `effects.Chorus` delays its voices instead of reading ahead. A one-dimensional
+  array of delays is a single voice, and `set_parameters` can be used afterwards
+- `Signal` accepts a single sample. `Signal.activity_detector` failed when the
+  noise was only one sample long or empty
+- `transfer_functions.min_phase_ir` and `transfer_functions.minimum_phase` failed
+  or returned the square root of the magnitude with `use_real_cepstrum=False`
+- `transfer_functions.group_delay` with `remove_ir_latency=True` failed for the
+  analytic computation. Both computations now remove the latency relative to the
+  minimum-phase equivalent
+- `transfer_functions.window_centered_ir` returned wrong start positions when the
+  peak was after the half of the window. Some combinations of lengths failed or
+  returned only zeros
+- `transfer_functions.harmonic_distortion_analysis` does not modify a passed list
+  of IRs. For a whole IR, the level of the fundamental was too low by about 6 %
+  (and `thd_percent` too high), since the samples before the impulse, at the end
+  of a deconvolved IR, were left out
+- `room_acoustics.reverb_time` ignored `ir_start`, and failed for IRs that start at
+  their peak
+- `room_acoustics.descriptors` ignored `automatic_trimming_rir` for a
+  `MultiBandSignal`
+- The imaginary part of a complex `Signal` was lost in `pad_trim`,
+  `modify_signal_length`, `trim_with_level_threshold`,
+  `trim_with_time_selection`, `normalize`, `fade`, `apply_gain`, `detrend`,
+  `delay`, `fractional_delay` and `resample`. `normalize` and
+  `trim_with_level_threshold` use the magnitude of complex signals
+- `filterbanks.arma` with `ArmaMethod.Prony` needed memory for the square of the
+  IR length (18 GB for 1 s at 48 kHz)
+- `Signal.dither` lost the imaginary part of a complex signal. It is dithered and
+  truncated like the real part, with noise of its own
+
+Misc
+~~~~
+- `process_block` of all structures in ``realtime`` changes the block in place,
+  returns nothing and does not allocate (breaking). For `StateVariableFilter`
+  the block has four columns, with the input in the first one
+- The large source files were split by topic (e.g., `transfer_functions` into
+  measurement, windowing, phase, ...; the plots and the processing methods of the
+  classes are in base classes). The public names of the modules are the same,
+  but imports from the inner files (e.g.,
+  ``dsptoolbox.transforms.transforms``) must use the module instead
+- `room_acoustics.generate_synthetic_rir` is much faster: from 3.6 s to 2 ms
+  for one second in a room of 76 m³ with a reverberation time of 1 s, and from
+  37 s to 13 ms with seven bands of detailed absorption (without numba). The
+  image sources are combined from the three directions, and those that arrive
+  after the end are left out. The sum is computed in Rust with several threads,
+  or in NumPy without the extension (14 ms and 0.11 s). Numba is no longer used
+- `filterbanks.arma` documents the poor conditioning of polynomial coefficients
+  for clustered (e.g., low-frequency) poles at high orders
+- `room_acoustics.reverb_time` with `ReverbTime.Adaptive` is about twice as
+  fast, the other modes, `room_acoustics.descriptors` and
+  `transfer_functions.trim_ir` by 10 to 20 %: correlation coefficients are
+  computed without the unused p-value and, for the adaptive range, with
+  running sums. Results are the same. The correlation coefficients of
+  `latency` are computed in the same way
+- Straight lines are fitted from direct sums instead of with `np.polyfit`.
+  This makes `room_acoustics.reverb_time` faster by a further factor of about
+  1.7, `room_acoustics.descriptors` and `transfer_functions.trim_ir` by 1.2 to
+  1.4. Results are the same
+
+Removed
+~~~~~~~
+- `apply_bandpass` of `room_acoustics.generate_synthetic_rir` (breaking). Pass
+  any filter or filter bank as `post_filter` instead
+- `ShoeboxRoom.add_detailed_absorption` and the dictionary
+  `ShoeboxRoom.detailed_absorption` (breaking). Use `set_wall_absorption` with
+  `Wall` instead of the names of the walls, and `wall_absorption`
+- Parameter `use_detailed_absorption` of `room_acoustics.generate_synthetic_rir`
+  (breaking). The absorption of the walls is always used when it is defined
+- `find_modes` in ``room_acoustics`` (breaking). Use `identify_modes` instead
+- `complex_mode_indicator_function` in ``room_acoustics`` (breaking). Use
+  `identify_modes` with the `CMIF` estimator: the result contains the CMIF
+  curves (`ModeIdentification.cmif`) and the modes at the peaks of the primary
+  curve
+
 `0.11.1 <https://pypi.org/project/dsptoolbox/0.11.1>`_ -
 ---------------------
 Added

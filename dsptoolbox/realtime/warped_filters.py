@@ -6,7 +6,7 @@ from numpy.typing import NDArray
 from ..classes.filter import Filter
 from ..classes.signal import Signal
 from ..standard.enums import FilterCoefficientsType, WarpingFactorType
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _warped_fir_filtering_rust: Callable | None
 _warped_fir_filtering_block_rust: Callable | None
@@ -134,7 +134,8 @@ class WarpedFIR(RealtimeFilter[float]):
         """
         self.sampling_rate_hz = sampling_rate_hz
         self.b = b
-        self.warp = warping_factor.get_factor(sampling_rate_hz)
+        # The state recurrence uses the opposite allpass-coefficient sign.
+        self.warp = -warping_factor.get_factor(sampling_rate_hz)
         self.N = len(self.b)
         self.order = len(self.b) - 1
         self.set_n_channels(1)
@@ -178,6 +179,18 @@ class WarpedFIR(RealtimeFilter[float]):
             )
         return self._process_sample_python(x, channel)
 
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        if (
+            _in_place(_warped_fir_filtering_block_rust, block)
+            and self.b.dtype == np.float64
+        ):
+            assert _warped_fir_filtering_block_rust is not None
+            _warped_fir_filtering_block_rust(
+                self.b, self.warp, block, self.buffer, channel
+            )
+        else:
+            RealtimeFilter.process_block(self, block, channel)
+
     def _process_sample_python(self, x: float, channel: int) -> float:
         # Start delay-free output
         output = x * self.b[0]
@@ -200,24 +213,6 @@ class WarpedFIR(RealtimeFilter[float]):
         # Save last residue
         self.buffer[-1, channel] = residue
 
-        return output
-
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
-        output: NDArray[np.float64] = np.empty(len(block), dtype=np.float64)
-        if (
-            _warped_fir_filtering_block_rust is not None
-            and self.b.dtype == np.float64
-            and getattr(block, "dtype", None) == np.float64
-            and 0 <= channel < self.buffer.shape[1]
-        ):
-            _warped_fir_filtering_block_rust(
-                self.b, self.warp, block, output, self.buffer, channel
-            )
-        else:
-            for index in range(len(block)):
-                output[index] = self.process_sample(block[index], channel)
         return output
 
     def filter_signal(self, signal: Signal) -> Signal:
@@ -310,7 +305,8 @@ class WarpedIIR(WarpedFIR):
         self.a = a / a[0]
 
         # Prepare rest data
-        self.warp = warping_factor.get_factor(sampling_rate_hz)
+        # The state recurrence uses the opposite allpass-coefficient sign.
+        self.warp = -warping_factor.get_factor(sampling_rate_hz)
         self.sampling_rate_hz = sampling_rate_hz
         self.set_n_channels(1)
         self.__compute_sigmas()
@@ -377,29 +373,17 @@ class WarpedIIR(WarpedFIR):
         # FIR section
         return self._process_sample_python(x, channel)
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
-        output: NDArray[np.float64] = np.empty(len(block), dtype=np.float64)
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
         if (
-            _warped_iir_filtering_block_rust is not None
+            _in_place(_warped_iir_filtering_block_rust, block)
             and self.b.dtype == np.float64
-            and getattr(block, "dtype", None) == np.float64
-            and 0 <= channel < self.buffer.shape[1]
         ):
+            assert _warped_iir_filtering_block_rust is not None
             _warped_iir_filtering_block_rust(
-                self.b,
-                self.sigmas,
-                self.warp,
-                block,
-                output,
-                self.buffer,
-                channel,
+                self.b, self.sigmas, self.warp, block, self.buffer, channel
             )
         else:
-            for index in range(len(block)):
-                output[index] = self.process_sample(block[index], channel)
-        return output
+            RealtimeFilter.process_block(self, block, channel)
 
     def _process_time_data_vector(
         self, time_data: NDArray[np.float64]

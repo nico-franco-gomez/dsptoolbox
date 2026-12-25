@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSIONS: "cp311-* cp312-* cp313-* cp314-*"
+  PYTHON_VERSIONS: "cp311-* cp312-* cp313-* cp314-* cp315-*"
 
 jobs:
   validate:
@@ -128,7 +128,7 @@ jobs:
             runner: macos-15-intel
             archs: x86_64
           - name: macos-arm64
-            runner: macos-14
+            runner: macos-15
             archs: arm64
           - name: windows-x86_64
             runner: windows-latest
@@ -144,7 +144,7 @@ jobs:
           persist-credentials: false
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v4.2.1
+        uses: pypa/cibuildwheel@v4.4.0
         env:
           CIBW_BUILD: ${{ env.PYTHON_VERSIONS }}
           CIBW_ARCHS: ${{ matrix.archs }}
@@ -239,18 +239,19 @@ jobs:
 
           from packaging.utils import parse_wheel_filename
 
-          expected_interpreters = {"cp311", "cp312", "cp313", "cp314"}
+          expected_interpreters = {"cp311", "cp312", "cp313", "cp314", "cp315"}
           expected_families = {
-            "linux-x86_64": 4,
-            "macos-x86_64": 4,
-            "macos-arm64": 4,
-            "windows-x86_64": 4,
-            "windows-arm64": 4,
+            "linux-x86_64": 5,
+            "macos-x86_64": 5,
+            "macos-arm64": 5,
+            "windows-x86_64": 5,
+            "windows-arm64": 5,
           }
           wheels = sorted(Path("dist").glob("*.whl"))
           if len(wheels) != sum(expected_families.values()):
             raise SystemExit(
-              f"Expected 20 wheels, found {len(wheels)}"
+              f"Expected {sum(expected_families.values())} wheels, "
+              f"found {len(wheels)}"
             )
 
           interpreter_counts = Counter()
@@ -349,3 +350,32 @@ jobs:
           body_path: release-notes.rst
           files: dist/*
           fail_on_unmatched_files: true
+
+  publish-pypi:
+    name: Upload to PyPI
+    needs: [validate, create-release]
+    runs-on: ubuntu-latest
+    # The environment asks for an approval first: files on PyPI are final.
+    # PyPI trusts this workflow and environment (trusted publishing), so that
+    # no token is needed.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/dsptoolbox/${{ needs.validate.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download wheels
+        uses: actions/download-artifact@v5
+        with:
+          pattern: "wheels-*"
+          path: dist
+          merge-multiple: true
+
+      - name: Download source distribution
+        uses: actions/download-artifact@v5
+        with:
+          name: sdist
+          path: dist
+
+      - name: Upload
+        uses: pypa/gh-action-pypi-publish@release/v1

@@ -4,6 +4,7 @@ bit-identical output for the same seed.
 """
 
 import numpy as np
+import pytest
 
 import dsptoolbox as dsp
 
@@ -58,6 +59,27 @@ class TestReproducibility:
 
         np.testing.assert_array_equal(make(11), make(11))
         assert not np.array_equal(make(11), make(12))
+
+    @pytest.mark.parametrize("truncate", [False, True])
+    def test_dither_of_a_complex_signal(self, truncate):
+        """Both parts get their own noise and the same treatment."""
+        rng = np.random.default_rng(0)
+        x = rng.uniform(-0.5, 0.5, (2000, 2)) + 1j * rng.uniform(-0.5, 0.5, (2000, 2))
+        epsilon = 2.0**-10
+        out = dsp.Signal(None, x, self.fs).dither(
+            epsilon=epsilon, truncate=truncate, rng=3
+        )
+        real = dsp.Signal(None, x.real, self.fs).dither(
+            epsilon=epsilon, truncate=truncate, rng=3
+        )
+        np.testing.assert_array_equal(out.time_data, real.time_data)
+        noise = [out.time_data - x.real, out.time_data_imaginary - x.imag]
+        for part in noise:  # variance of the triangular distribution
+            assert np.std(part) == pytest.approx(epsilon / 6**0.5, rel=0.05)
+        assert abs(np.corrcoef(noise[0].ravel(), noise[1].ravel())[0, 1]) < 0.06
+        if truncate:
+            imaginary = out.time_data_imaginary
+            np.testing.assert_array_equal(imaginary, imaginary.astype(np.float16))
 
     def test_dither_is_reproducible(self):
         base = dsp.Signal(

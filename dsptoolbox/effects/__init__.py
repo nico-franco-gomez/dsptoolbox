@@ -10,19 +10,18 @@ input untouched.
 
 """
 
-from .effects import (
+from .base import AudioEffect
+from .delay import DigitalDelay
+from .dynamics import Compressor
+from .enums import DistortionType, SaturationType, Waveform
+from .modulation import Chorus, Tremolo
+from .oscillators import (
     LFO,
-    AudioEffect,
-    Chorus,
-    Compressor,
-    DigitalDelay,
-    Distortion,
-    SpectralSubtractor,
-    Tremolo,
     get_frequency_from_musical_rhythm,
     get_time_period_from_musical_rhythm,
 )
-from .enums import DistortionType, SaturationType, Waveform
+from .saturation import Distortion
+from .spectral_subtraction import SpectralSubtractor
 
 __all__ = [
     "AudioEffect",

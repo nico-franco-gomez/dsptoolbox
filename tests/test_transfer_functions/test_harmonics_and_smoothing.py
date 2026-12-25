@@ -124,3 +124,66 @@ class TestTransferFunctionsModule:
             phase = np.angle(sp.spectral_data[1:, 0])
             np.testing.assert_allclose(mag, 1.0, atol=1e-10)
             np.testing.assert_allclose(phase, 0.0, atol=1e-10)
+
+
+def test_harmonic_levels_of_a_polynomial():
+    """y = x + a x**2 + b x**3 of a sine with the amplitude A has harmonics with
+    the amplitudes a A**2 / 2 and b A**3 / 4, here relative to A."""
+    fs, a, b, amplitude = 24000, 0.1, 0.08, 0.5
+    f_range = (50.0, 10000.0)
+    chirp, duration = dsp.generators.sync_log_chirp(
+        fs,
+        f_range,
+        3.0,
+        20 * np.log10(amplitude),
+        fade=dsp.FadeType.NoFade,
+        padding_end_seconds=0.5,
+    )
+    x = chirp.time_data[:, 0]
+    ir = dsp.transfer_functions.spectral_deconvolve(
+        dsp.Signal(None, x + a * x**2 + b * x**3, fs), chirp, start_stop_hz=f_range
+    )
+    result = dsp.transfer_functions.harmonic_distortion_analysis(
+        ir, list(f_range), duration, 2, smoothing=0, generate_plot=False
+    )
+
+    def level(name, f_hz):
+        """Mean over a narrow band, because of the ripple of the sweep"""
+        spectrum = result[name]
+        f = spectrum.frequency_vector_hz
+        band = (f > f_hz / 1.1) & (f < f_hz * 1.1)
+        return np.sqrt(np.mean(np.abs(spectrum.spectral_data[band, 0]) ** 2))
+
+    second, third = a * amplitude / 2, b * amplitude**2 / 4
+    # The frequencies of the harmonics refer to the excitation
+    for f_hz in (500.0, 1000.0, 2000.0):
+        assert level("2", f_hz) == pytest.approx(second, rel=0.02)
+        assert level("3", f_hz) == pytest.approx(third, rel=0.02)
+        assert level("thd", f_hz) == pytest.approx(np.hypot(second, third), rel=0.02)
+
+
+def test_level_of_the_fundamental_for_a_linear_system():
+    """The samples before the impulse are at the end of the deconvolved IR."""
+    fs, f_range = 24000, (50.0, 10000.0)
+    chirp, duration = dsp.generators.sync_log_chirp(
+        fs, f_range, 3.0, -6.0, fade=dsp.FadeType.NoFade, padding_end_seconds=0.5
+    )
+    ir = dsp.transfer_functions.spectral_deconvolve(chirp, chirp, f_range)
+    result = dsp.transfer_functions.harmonic_distortion_analysis(
+        ir, list(f_range), duration, 2, smoothing=0, generate_plot=False
+    )
+    f = result["1"].frequency_vector_hz
+    level = np.abs(result["1"].spectral_data[(f > 200) & (f < 8000), 0])
+    np.testing.assert_allclose(level, 1.0, atol=0.01)
+
+
+def test_distortion_analysis_does_not_modify_a_list_of_irs():
+    rng = np.random.default_rng(0)
+    data = [rng.normal(0, 0.1, (2000, 1)) for _ in range(3)]
+    irs = [dsp.ImpulseResponse(None, d, 48000) for d in data]
+    smoothing = irs[0].spectrum_smoothing
+    dsp.transfer_functions.harmonic_distortion_analysis(irs, generate_plot=False)
+    assert len(irs) == 3
+    assert irs[0].spectrum_smoothing == smoothing
+    for ir, d in zip(irs, data, strict=True):
+        np.testing.assert_array_equal(ir.time_data, d)

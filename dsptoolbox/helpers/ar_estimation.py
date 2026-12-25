@@ -15,6 +15,12 @@ class ArmaMethod(Enum):
     `SteiglitzMcBride` [3] and `Prony` [4] deliver directly both AR and MA parameters.
     `SteiglitzMcBride` utilizes `YuleWalker` as initial estimate for the AR parameters.
 
+    `MatrixPencil` [5] and `LSCF` (least-squares complex frequency domain, the
+    single-reference case of PolyMAX [6]) deliver the poles. The MA parameters
+    are then fitted by least squares for these poles and the resulting filter is
+    built from zeros, poles and gain (second-order sections) instead of
+    polynomial coefficients. See `arma()` for details.
+
     References
     ----------
     - [1]: Larry Marple. A New Autoregressive Spectrum Analysis Algorithm. IEEE
@@ -30,6 +36,12 @@ class ArmaMethod(Enum):
     - [4]: S. Hu, S.M. Wu, Prony estimation of AR parameters of an ARMA time series,
       Mechanical Systems and Signal Processing, Volume 3, Issue 2, 1989, Pages 207-211,
       ISSN 0888-3270, https://doi.org/10.1016/0888-3270(89)90017-4.
+    - [5]: Y. Hua, T. K. Sarkar. Matrix pencil method for estimating parameters of
+      exponentially damped/undamped sinusoids in noise. IEEE Transactions on
+      Acoustics, Speech, and Signal Processing, vol. 38, no. 5, 1990.
+    - [6]: B. Peeters, H. Van der Auweraer, P. Guillaume, J. Leuridan. The PolyMAX
+      frequency-domain method: a new standard for modal parameter estimation?
+      Shock and Vibration, vol. 11, 2004.
 
     """
 
@@ -37,6 +49,14 @@ class ArmaMethod(Enum):
     Burg = auto()
     Prony = auto()
     SteiglitzMcBride = auto()
+    MatrixPencil = auto()
+    LSCF = auto()
+
+    @property
+    def delivers_poles(self) -> bool:
+        """When True, the method estimates the poles directly instead of the
+        denominator polynomial."""
+        return self in (ArmaMethod.MatrixPencil, ArmaMethod.LSCF)
 
 
 def _levison_durbin_recursion(
@@ -277,12 +297,9 @@ def _prony(
     # Normalize impulse response by the first sample
     scale = h[0] if h[0] != 0.0 else 1.0
 
-    # Build Toeplitz matrix of the normalized impulse response
-    H = toeplitz(h / scale, np.hstack((1.0, np.zeros(n_samples))))
-
-    # Trim columns to denominator order + 1
-    if n_samples > order_a:
-        H = H[:, : order_a + 1]
+    # Toeplitz matrix of the normalized impulse response, with only the columns
+    # that are needed (all of them would take 18 GB for 1 s at 48 kHz)
+    H = toeplitz(h / scale, np.hstack((1.0, np.zeros(order_a))))
 
     # Split into the top block (for MA recovery) and the bottom block
     # (for AR estimation via least squares)
@@ -299,13 +316,28 @@ def _prony(
     return b, a
 
 
+def _reflect_unstable_roots(a: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Denominator polynomial with its roots outside the unit circle reflected
+    inside (z -> 1/z*). It is returned unchanged when all roots are inside."""
+    if not np.all(np.isfinite(a)):
+        return a
+    roots = np.roots(a)
+    outside = np.abs(roots) >= 1.0
+    if not np.any(outside):
+        return a
+    roots[outside] = 1.0 / np.conj(roots[outside])
+    return a[0] * np.real(np.poly(roots))
+
+
 def _steiglitz_mcbride(
     h: NDArray[np.float64], order_b: int, order_a: int, n_iterations: int
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Compute linear model via Steiglitz-McBride iteration.
 
     Finds coefficients of the system B(z)/A(z) with approximate impulse response `h`,
-    `order_a` poles and `order_b` zeros.
+    `order_a` poles and `order_b` zeros. Unstable poles of the denominator are
+    reflected inside the unit circle before it is used as a prefilter, so that the
+    iterations do not diverge.
 
     Parameters
     ----------
@@ -336,6 +368,7 @@ def _steiglitz_mcbride(
     impulse[0] = 1.0
 
     for _ in range(n_iterations):
+        a = _reflect_unstable_roots(a)
         # Filter the impulse response and the unit impulse through 1/A(z)
         u = lfilter([1.0], a, h)
         v = lfilter([1.0], a, impulse)
@@ -357,3 +390,26 @@ def _steiglitz_mcbride(
         b = c[order_a : order_a + order_b + 1]
 
     return b, a
+
+
+def _ar_denominator(
+    h: NDArray[np.float64],
+    order_a: int,
+    order_b: int,
+    method: ArmaMethod,
+    n_iterations_steiglitz_mcbride: int,
+) -> NDArray[np.float64]:
+    """Denominator polynomial of the methods that estimate polynomial
+    coefficients (`YuleWalker`, `Burg`, `Prony`, `SteiglitzMcBride`)."""
+    match method:
+        case ArmaMethod.YuleWalker:
+            return _yw_ar_estimation(h, order_a)[0]
+        case ArmaMethod.Burg:
+            return _burg_ar_estimation(h, order_a)[0]
+        case ArmaMethod.Prony:
+            return _prony(h, order_b, order_a)[1]
+        case ArmaMethod.SteiglitzMcBride:
+            return _steiglitz_mcbride(
+                h, order_b, order_a, n_iterations_steiglitz_mcbride
+            )[1]
+    raise ValueError(f"{method} does not estimate a denominator polynomial")

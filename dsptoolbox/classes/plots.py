@@ -2,15 +2,20 @@
 Very specific plots which are harder to create from the general templates
 """
 
-import matplotlib.pyplot as plt
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
-from matplotlib.ticker import ScalarFormatter
 from numpy.typing import NDArray
 
 from ..helpers.gain_and_level import to_db
 from ..helpers.other import find_nearest_points_index_in_vector
+from ..plots._style import _get_pyplot
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 def _zp_plot(
@@ -19,12 +24,16 @@ def _zp_plot(
     ax: Axes | None = None,
 ) -> tuple[Figure, Axes]:
     if ax is None:
-        fig, ax = plt.subplots(1, 1, figsize=(5, 5))
+        fig, ax = _get_pyplot().subplots(1, 1, figsize=(5, 5))
     else:
+        from matplotlib.figure import Figure
+
         figure = ax.get_figure()
         assert isinstance(figure, Figure), "The axes do not belong to a figure"
         fig = figure
-    circle = plt.Circle(
+    from matplotlib.patches import Circle
+
+    circle = Circle(
         (0, 0),
         1,
         fill=False,
@@ -56,6 +65,8 @@ def _csm_plot(
     axes, which is created when None is given.
 
     """
+    from matplotlib.ticker import ScalarFormatter
+
     ch = csm.shape[1]
     if range_x is not None:
         id0, id1 = find_nearest_points_index_in_vector(range_x, f)
@@ -64,12 +75,14 @@ def _csm_plot(
     f = f[id0:id1]
     csm = csm[id0:id1]
     if ax is None:
-        fig, axes = plt.subplots(
+        fig, axes = _get_pyplot().subplots(
             ch, ch, figsize=(2.5 * ch, 2.5 * ch), sharex=True, sharey=True
         )
         axes = np.asarray(axes).reshape(ch, ch)
     else:
         axes = np.asarray(ax).reshape(ch, ch)
+        from matplotlib.figure import Figure
+
         figure = axes[0, 0].get_figure()
         assert isinstance(figure, Figure), "The axes do not belong to a figure"
         fig = figure

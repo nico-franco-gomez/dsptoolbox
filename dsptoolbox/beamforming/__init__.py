@@ -32,23 +32,18 @@ References:
 
 """
 
-from .beamforming import (
+from .beamformers import (
     BeamformerCleanSC,
     BeamformerDASFrequency,
     BeamformerDASTime,
     BeamformerFunctional,
     BeamformerMVDR,
     BeamformerOrthogonal,
-    Grid,
-    LineGrid,
-    MicArray,
-    MonopoleSource,
-    Regular2DGrid,
-    Regular3DGrid,
-    SteeringVector,
-    mix_sources_on_array,
 )
 from .enums import PointsProjection, SpatialDimension, SteeringVectorType
+from .geometry import Grid, LineGrid, MicArray, Regular2DGrid, Regular3DGrid
+from .sources import MonopoleSource, mix_sources_on_array
+from .steering import SteeringVector
 
 __all__ = [
     "Grid",

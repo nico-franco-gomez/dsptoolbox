@@ -53,6 +53,14 @@ def from_db(
     return 10 ** (x / factor)
 
 
+def _inverse_level(
+    level: float | NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Factor that brings a (linear) level to 1. It is 1 for silence."""
+    level = np.asarray(level, dtype=np.float64)
+    return np.divide(1.0, level, out=np.ones_like(level), where=level > 0.0)
+
+
 def _normalize(
     s: NDArray[np.float64],
     dbfs: float,
@@ -77,19 +85,18 @@ def _normalize(
     Returns
     -------
     s_out : NDArray[np.float64]
-        Normalized signal.
+        Normalized signal. Silent channels are returned unchanged.
 
     """
     onedim = s.ndim == 1
     if onedim:
         s = s[..., None]
 
-    factor = from_db(dbfs, True)
     if peak_normalization:
-        factor /= np.max(np.abs(s), axis=0 if per_channel else None)
+        level = np.max(np.abs(s), axis=0 if per_channel else None)
     else:
-        factor /= _rms(s if per_channel else s.flatten())
-    s_norm = s * factor
+        level = _rms(s if per_channel else s.flatten())
+    s_norm = s * from_db(dbfs, True) * _inverse_level(level)
 
     return s_norm[..., 0] if onedim else s_norm
 
@@ -152,6 +159,9 @@ def _fade(
             # The constant 50 could be an extra parameter for the user...
             fade = np.log10(np.linspace(1, 50 * 10**0.5, l_samples))
             fade /= fade[-1]
+        case FadeType.RaisedCosine:
+            # Half Hann window: zero slope at both ends
+            fade = 0.5 - 0.5 * np.cos(np.pi * np.linspace(0, 1, l_samples))
         case _:
             raise ValueError("No valid fade")
 

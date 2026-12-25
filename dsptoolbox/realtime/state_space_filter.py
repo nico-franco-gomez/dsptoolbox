@@ -6,7 +6,7 @@ from scipy.signal import tf2ss
 
 from ..classes.filter import Filter
 from ..standard.enums import FilterCoefficientsType
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _state_space_filtering_sample_rust: Callable[..., float] | None = None
 try:
@@ -15,6 +15,14 @@ try:
     )
 except ImportError:
     pass
+
+_state_space_filtering_block_rust: Callable | None
+try:
+    from .._rust import (
+        state_space_filtering_block as _state_space_filtering_block_rust,
+    )
+except ImportError:
+    _state_space_filtering_block_rust = None
 
 
 class StateSpaceFilter(RealtimeFilter[float]):
@@ -109,6 +117,8 @@ class StateSpaceFilter(RealtimeFilter[float]):
 
     def set_n_channels(self, n_channels: int) -> None:
         self.x = np.zeros((self.A.shape[0], n_channels))
+        # for the next state, so that nothing is allocated while processing
+        self._next_x = np.zeros(self.A.shape[0])
 
     def process_sample(self, x: float, channel: int) -> float:
         if (
@@ -128,9 +138,31 @@ class StateSpaceFilter(RealtimeFilter[float]):
                 float(self.D),
                 x,
                 self.x,
+                self._next_x,
                 channel,
             )
 
         y = self.C @ self.x[:, channel] + self.D * x
         self.x[:, channel] = self.A @ self.x[:, channel] + self.B * x
         return y
+
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        if (
+            not _in_place(_state_space_filtering_block_rust, block)
+            or self.A.dtype != np.float64
+            or self.B.dtype != np.float64
+            or self.C.dtype != np.float64
+        ):
+            super().process_block(block, channel)
+            return
+        assert _state_space_filtering_block_rust is not None
+        _state_space_filtering_block_rust(
+            self.A,
+            self.B,
+            self.C,
+            float(self.D),
+            block,
+            self.x,
+            self._next_x,
+            channel,
+        )

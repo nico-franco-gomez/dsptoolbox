@@ -9,7 +9,6 @@ import numpy as np
 import scipy.signal as sig
 from numpy.typing import ArrayLike, NDArray
 
-from ..helpers.polyphase import _polyphase_decomposition
 from ..standard.enums import BiquadEqType, FilterBankMode
 from .multibandsignal import MultiBandSignal
 from .signal import Signal
@@ -134,7 +133,7 @@ def _biquad_coefficients(
             a[1] = 1.0 - K
             a[2] = 0.0
         case BiquadEqType.Inverter:
-            b[0] = A
+            b[0] = -A
             b[1] = 0.0
             b[2] = 0.0
             a[0] = 1.0
@@ -513,7 +512,7 @@ def _lfilter_fir(
     # Use zi's and take zf's
     if zi is not None:
         y[: zi.shape[0], :] += zi
-        zf = y[-zi.shape[0] :, :]
+        zf = y[x.shape[0] :, :]
 
     # Trim output
     y = y[: x.shape[0], :]
@@ -522,85 +521,45 @@ def _lfilter_fir(
     return y, zf
 
 
-def _filter_and_downsample(
-    time_data: NDArray[np.float64],
-    down_factor: int,
-    ba_coefficients: Sequence[NDArray[np.float64]],
-    polyphase: bool,
-) -> NDArray[np.float64]:
-    """Filters and downsamples time data. If polyphase is `True`, it is
-    assumed that the filter is FIR and only b-coefficients are used. In
-    that case, an efficient downsampling is done, otherwise standard filtering
-    and downsampling is applied.
-
-    Parameters
-    ----------
-    time_data : NDArray[np.float64]
-        Time data to be filtered and resampled. Shape should be (time samples,
-        channels).
-    down_factor : int
-        Factor by which it will be downsampled.
-    ba_coefficients : list
-        List containing [b, a] coefficients. If polyphase is set to `True`,
-        only b coefficients are regarded.
-    polyphase : bool
-        Use polyphase representation or not.
-
-    Returns
-    -------
-    new_time_data : NDArray[np.float64]
-        New time data with downsampling.
+def _sos_to_ba(
+    sos: NDArray[np.float64],
+) -> list[NDArray[np.float64]]:
+    """Polynomial coefficients of second-order sections. In contrast to
+    `scipy.signal.sos2tf`, leading zeros of the numerators (delays) are kept.
 
     """
-    if time_data.ndim == 1:
-        time_data = time_data[..., None]
-    assert time_data.ndim == 2, "Shape for time data should be (time samples, channels)"
-
-    if polyphase:
-        poly, _ = _polyphase_decomposition(time_data, down_factor, flip=False)
-        # (time samples, polyphase components, channels)
-        # Polyphase representation of filter and filter length
-        b = ba_coefficients[0]
-        half_length = (len(b) - 1) // 2
-        b_poly, _ = _polyphase_decomposition(b, down_factor, flip=True)
-        new_time_data = np.zeros((poly.shape[0] + b_poly.shape[0] - 1, poly.shape[2]))
-        # Accumulator for each channel - it would be better to find a way
-        # to do it without loops, but using scipy.signal.convolve since it
-        # is advantageous compared to numpy.convolve
-        for ch in range(poly.shape[2]):
-            temp = np.zeros(new_time_data.shape[0])
-            for n in range(poly.shape[1]):
-                temp += sig.oaconvolve(
-                    poly[:, n, ch], b_poly[:, n, 0], mode="full", axes=0
-                )
-            new_time_data[:, ch] = temp
-        # Take correct values from vector
-        new_time_data = new_time_data[
-            half_length // down_factor : -half_length // down_factor, :
-        ]
-    else:
-        new_time_data = sig.lfilter(
-            ba_coefficients[0], ba_coefficients[1], x=time_data, axis=0
-        )
-        new_time_data = new_time_data[::down_factor]
-
-    return new_time_data
+    b, a = np.ones(1), np.ones(1)
+    for section in sos:
+        b = np.convolve(b, section[:3])
+        a = np.convolve(a, section[3:])
+    return [b, a]
 
 
-def _filter_and_upsample(
+def _ba_to_sos(b: NDArray[np.float64], a: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Second-order sections of polynomial coefficients. In contrast to
+    `scipy.signal.tf2sos`, leading zeros of the numerator (a delay) are kept as
+    additional sections.
+
+    """
+    delay = len(b) - len(np.trim_zeros(b, "f"))
+    if delay in (0, len(b)):
+        return sig.tf2sos(b, a)
+    sections = [[0.0, 0.0, 1.0, 1.0, 0.0, 0.0]] * (delay // 2)
+    if delay % 2 == 1:
+        sections.append([0.0, 1.0, 0.0, 1.0, 0.0, 0.0])
+    return np.vstack([sections, sig.tf2sos(b[delay:], a)])
+
+
+def _filter_and_resample(
     time_data: NDArray[np.float64],
     up_factor: int,
+    down_factor: int,
     ba_coefficients: Sequence[NDArray[np.float64]],
-    polyphase: bool,
+    is_fir: bool,
 ) -> NDArray[np.float64]:
-    """Filters and upsamples time data. If polyphase is `True`, it is
-    assumed that the filter is FIR and only b-coefficients are used. In
-    that case, an efficient polyphase upsampling is done, otherwise standard
-    upsampling and filtering is applied.
-
-    NOTE: The polyphase implementation uses two loops: once for the polyphase
-    components and once for the channels. Hence, it might not be much faster
-    than usual filtering.
+    """Filters and resamples time data. The filter works at the higher sampling
+    rate. FIR filters use an efficient polyphase implementation, and their
+    delay (of half their order, rounded down) is compensated.
 
     Parameters
     ----------
@@ -608,58 +567,37 @@ def _filter_and_upsample(
         Time data to be filtered and resampled. Shape should be (time samples,
         channels).
     up_factor : int
-        Factor by which it will be upsampled.
+        Factor by which it will be upsampled before filtering. The gain is
+        compensated.
+    down_factor : int
+        Factor by which it will be downsampled after filtering.
     ba_coefficients : list
-        List containing [b, a] coefficients. If polyphase is set to `True`,
-        only b coefficients are regarded.
-    polyphase : bool
-        Use polyphase representation or not.
+        List containing [b, a] coefficients.
+    is_fir : bool
+        When True, only the b coefficients are regarded.
 
     Returns
     -------
     new_time_data : NDArray[np.float64]
-        New time data with downsampling.
+        New time data with `ceil(length * up_factor / down_factor)` samples.
 
     """
     if time_data.ndim == 1:
         time_data = time_data[..., None]
     assert time_data.ndim == 2, "Shape for time data should be (time samples, channels)"
+    b, a = ba_coefficients
+    length = -(-time_data.shape[0] * up_factor // down_factor)
 
-    if polyphase:
-        b = ba_coefficients[0]
+    if is_fir:
         half_length = (len(b) - 1) // 2
+        # The first output sample must be a multiple of the down factor, and the
+        # output must be long enough
+        padding = -half_length % down_factor
+        h = np.pad(up_factor * b, (padding, up_factor + down_factor))
+        start = (half_length + padding) // down_factor
+        output = sig.upfirdn(h, time_data, up_factor, down_factor, axis=0)
+        return output[start : start + length]
 
-        # Decompose filter
-        b_poly, padding = _polyphase_decomposition(b, up_factor)
-        b_poly *= up_factor
-
-        # Accumulator - Length is not right!
-        new_time_data = np.zeros(
-            (
-                (time_data.shape[0] + b_poly.shape[0] - 1) * up_factor,
-                time_data.shape[1],
-            )
-        )
-
-        # Interpolate per channel and per polyphase component - should be
-        # a better way to do it without the loops...
-        for ch in range(time_data.shape[1]):
-            for ind in range(up_factor):
-                new_time_data[ind::up_factor, ch] = sig.oaconvolve(
-                    time_data[:, ch], b_poly[:, ind, 0], mode="full", axes=0
-                )
-
-        # Take right samples from filtered signal
-        if padding == up_factor:
-            new_time_data = new_time_data[half_length:-half_length, :]
-        else:
-            new_time_data = new_time_data[
-                half_length + padding : -half_length + padding, :
-            ]
-    else:
-        new_time_data = np.zeros((time_data.shape[0] * up_factor, time_data.shape[1]))
-        new_time_data[::up_factor] = time_data * up_factor
-        new_time_data = sig.lfilter(
-            ba_coefficients[0], ba_coefficients[1], x=new_time_data, axis=0
-        )
-    return new_time_data
+    upsampled = np.zeros((time_data.shape[0] * up_factor, time_data.shape[1]))
+    upsampled[::up_factor] = time_data * up_factor
+    return sig.lfilter(b, a, x=upsampled, axis=0)[::down_factor]

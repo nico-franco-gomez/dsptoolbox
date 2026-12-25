@@ -27,27 +27,12 @@ This module contains signal transforms.
 
 """
 
-from .transforms import (
-    MorletWavelet,
-    cepstrum,
-    chroma_stft,
-    cwt,
-    dft,
-    from_complex_cepstrum,
-    hilbert,
-    istft,
-    laguerre,
-    log_mel_spectrogram,
-    lpc,
-    mel_filterbank,
-    mfcc,
-    plot_waterfall,
-    spectrum_via_filterbank,
-    stereo_mid_side,
-    vqt,
-    warp,
-    warp_filter,
-)
+from .cepstral import cepstrum, from_complex_cepstrum
+from .mel import log_mel_spectrogram, mel_filterbank, mfcc, plot_waterfall
+from .stft import chroma_stft, dft, istft, spectrum_via_filterbank
+from .time_domain import hilbert, lpc, stereo_mid_side
+from .warping import laguerre, warp, warp_filter
+from .wavelets import MorletWavelet, cwt, vqt
 
 __all__ = [
     "cepstrum",

@@ -250,3 +250,94 @@ class TestTransferFunctionsModule:
 
         ratio = mag_new / mag_orig
         np.testing.assert_allclose(ratio, ratio[0], rtol=1e-8)
+
+
+class TestKnownSystems:
+    """Two channels: a minimum-phase FIR and an allpass, each with a delay."""
+
+    fs = 8000
+    n = 1024
+    b = np.array([1.0, 0.5, 0.2])  # zeros inside the unit circle
+    c = 0.4
+    delays = (30, 41)
+
+    def _ir(self):
+        td = np.zeros((self.n, 2))
+        td[self.delays[0], 0] = 1.0
+        td[self.delays[1], 1] = 1.0
+        td[:, 0] = scipy.signal.lfilter(self.b, 1.0, td[:, 0])
+        td[:, 1] = scipy.signal.lfilter([self.c, 1.0], [1.0, self.c], td[:, 1])
+        return dsp.ImpulseResponse(None, td, self.fs)
+
+    def _group_delay_samples(self, f):
+        w = 2 * np.pi * f / self.fs
+        k = np.arange(3)
+        z = np.exp(-1j * np.outer(w, k))
+        fir = np.real((z @ (k * self.b)) / (z @ self.b))
+        allpass = (1 - self.c**2) / (1 + 2 * self.c * np.cos(w) + self.c**2)
+        return fir, allpass
+
+    @pytest.mark.parametrize("analytic, tolerance", [(True, 1e-8), (False, 1e-2)])
+    def test_group_delay(self, analytic, tolerance):
+        f, gd = dsp.transfer_functions.group_delay(self._ir(), analytic)
+        expected = np.stack(self._group_delay_samples(f), axis=1) + self.delays
+        np.testing.assert_allclose(gd[1:-1] * self.fs, expected[1:-1], atol=tolerance)
+
+    def test_excess_group_delay_is_the_allpass_and_the_delay(self):
+        f, excess = dsp.transfer_functions.excess_group_delay(
+            self._ir(), analytic_computation=True
+        )
+        _, allpass = self._group_delay_samples(f)
+        inner = slice(2, -2)
+        np.testing.assert_allclose(
+            excess[inner, 0] * self.fs, self.delays[0], atol=1e-2
+        )
+        np.testing.assert_allclose(
+            excess[inner, 1] * self.fs, allpass[inner] + self.delays[1], atol=1e-2
+        )
+
+    def test_minimum_phase_equivalents(self):
+        """The delay and the allpass disappear: b and a unit impulse remain."""
+        ir = dsp.transfer_functions.min_phase_ir(self._ir())
+        expected = np.zeros((self.n, 2))
+        expected[:3, 0] = self.b
+        expected[0, 1] = 1.0
+        np.testing.assert_allclose(ir.time_data, expected, atol=1e-9)
+
+        f, phase = dsp.transfer_functions.minimum_phase(self._ir())
+        _, h = scipy.signal.freqz(self.b, 1.0, f, fs=self.fs)
+        np.testing.assert_allclose(phase[:, 0], np.angle(h), atol=1e-9)
+        np.testing.assert_allclose(phase[:, 1], 0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize("analytic", [True, False])
+def test_group_delay_without_latency_of_a_delayed_minimum_phase_system(analytic):
+    """Without the latency, the group delay of the system itself is left."""
+    fs = 8000
+    # One zero at 0.5: minimum phase, group delay by theory
+    x = np.zeros(400)
+    x[100:102] = [1.0, -0.5]
+    f, gd = dsp.transfer_functions.group_delay(
+        dsp.ImpulseResponse(None, x, fs), analytic, remove_ir_latency=True
+    )
+    c = np.cos(2 * np.pi * f / fs)
+    expected = (0.25 - 0.5 * c) / (1.25 - c) / fs
+    np.testing.assert_allclose(gd[1:-1, 0], expected[1:-1], atol=0.01 / fs)
+
+
+@pytest.mark.parametrize("alpha", [1.0, 1 - 1e-4])
+def test_minimum_phase_with_scipy_equals_the_real_cepstrum(alpha):
+    tf = dsp.transfer_functions
+    # Zeros at 0.5 and 2: the latter is reflected to 0.5
+    x = np.zeros((400, 1))
+    x[50:53, 0] = np.convolve([1.0, -0.5], [1.0, -2.0])
+    ir = dsp.ImpulseResponse(None, x, 8000)
+    expected = np.zeros(400)
+    expected[:3] = 2 * np.convolve([1.0, -0.5], [1.0, -0.5])
+    for use_real_cepstrum in (True, False):
+        y = tf.min_phase_ir(ir, use_real_cepstrum, alpha=alpha).time_data[:, 0]
+        # The scaling with alpha changes the reflected zero and the level slightly
+        np.testing.assert_allclose(y, expected, atol=1e-5 if alpha == 1 else 0.02)
+        f, phase = tf.minimum_phase(ir, use_real_cepstrum)
+        theory = np.angle(2 * (1 - 0.5 * np.exp(-2j * np.pi * f / 8000)) ** 2)
+        np.testing.assert_allclose(phase[1:-1, 0], theory[1:-1], atol=1e-5)

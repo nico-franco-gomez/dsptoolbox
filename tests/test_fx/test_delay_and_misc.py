@@ -89,3 +89,62 @@ class TestEffectsModule:
         assert 2 / 3 == dsp.effects.get_frequency_from_musical_rhythm(
             "dotted quarter", 60
         )
+
+
+def test_saturated_delay_follows_its_recursion():
+    """y[n] = x[n] + g * f(y[n - D]), with f(x) = arctan(2x) / 2, for every
+    channel. The output is scaled to the peak level of the input."""
+    fs_hz, feedback = 1000, 0.6
+    x = np.random.default_rng(0).normal(0, 0.2, (300, 2))
+    delay = dsp.effects.DigitalDelay(40, feedback=feedback)
+    delay.set_advanced_parameters(dsp.effects.SaturationType.Arctan)
+    y = delay.apply(dsp.Signal(None, x, fs_hz)).time_data
+
+    expected = np.zeros((len(y), 2))
+    expected[: len(x)] = x
+    for n in range(40, len(y)):
+        expected[n] += feedback * 0.5 * np.arctan(2 * expected[n - 40])
+    expected *= np.max(np.abs(x), axis=0) / np.max(np.abs(expected), axis=0)
+    np.testing.assert_allclose(y, expected, atol=1e-13)
+
+
+@pytest.mark.parametrize(
+    "note, bpm, expected_hz",
+    [
+        ("quarter", 60, 1.0),
+        ("quarter", 120, 2.0),
+        ("half", 90, 0.75),
+        ("eighth 3", 120, 6.0),
+        ("half dotted", 120, 2 / 3),
+        ("32th", 60, 8.0),
+        ("32th 3", 60, 12.0),
+    ],
+)
+def test_frequency_of_a_rhythm(note, bpm, expected_hz):
+    """A faster tempo gives a higher frequency."""
+    frequency = dsp.effects.get_frequency_from_musical_rhythm(note, bpm)
+    period = dsp.effects.get_time_period_from_musical_rhythm(note, bpm)
+    assert frequency == pytest.approx(expected_hz)
+    assert period == pytest.approx(1 / expected_hz)
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [
+        dsp.effects.Distortion(),
+        dsp.effects.Distortion(type_of_distortion=dsp.effects.DistortionType.HardClip),
+        dsp.effects.Distortion(type_of_distortion=dsp.effects.DistortionType.SoftClip),
+        dsp.effects.Compressor(),
+        dsp.effects.DigitalDelay(),
+        dsp.effects.Chorus(),
+        dsp.effects.SpectralSubtractor(),
+        dsp.effects.SpectralSubtractor(adaptive_mode=False),
+    ],
+)
+def test_silent_channels_stay_silent(effect):
+    x = np.random.default_rng(0).normal(0, 0.1, (4000, 2))
+    x[:, 1] = 0.0
+    y = effect.apply(dsp.Signal(None, x, 8000)).time_data
+    assert np.all(np.isfinite(y))
+    assert np.any(y[:, 0] != 0.0)
+    np.testing.assert_array_equal(y[:, 1], 0.0)

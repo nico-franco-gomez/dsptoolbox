@@ -47,19 +47,25 @@ from ..classes.group_delay_designer_phase_linearizer import (
     GroupDelayDesigner,
     PhaseLinearizer,
 )
-from ._filterbank import ArmaMethod, arma
-from .filterbanks import (
-    auditory_filters_gammatone,
+from .arma import ArmaMethod, arma
+from .auditory import auditory_filters_gammatone
+from .crossovers import (
+    linkwitz_riley_crossovers,
+    qmf_crossover,
+)
+from .equalizers import (
+    matched_biquad,
+)
+from .filters import (
     complementary_fir_filter,
     fractional_delay,
-    fractional_octave_bands,
     gaussian_kernel,
-    linkwitz_riley_crossovers,
-    matched_biquad,
     pinking_filter,
-    qmf_crossover,
-    reconstructing_fractional_octave_bands,
     weighting_filter,
+)
+from .fractional_octave import (
+    fractional_octave_bands,
+    reconstructing_fractional_octave_bands,
 )
 
 __all__ = [

@@ -1,8 +1,8 @@
-from typing import Self
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Self
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import ArrayLike, NDArray
 
 from ..helpers.gain_and_level import to_db
@@ -17,6 +17,10 @@ from ..standard.enums import (
     SpectrumMethod,
 )
 from .signal import Signal
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 class ImpulseResponse(Signal):
@@ -67,7 +71,7 @@ class ImpulseResponse(Signal):
         self.spectrum_method = SpectrumMethod.FFT
 
     @staticmethod
-    def from_signal(signal: Signal) -> "ImpulseResponse":
+    def from_signal(signal: Signal) -> ImpulseResponse:
         """Create an impulse response from a signal.
 
         Parameters
@@ -94,7 +98,7 @@ class ImpulseResponse(Signal):
         path: str,
         constrain_amplitude: bool = False,
         activate_cache: bool = False,
-    ) -> "ImpulseResponse":
+    ) -> ImpulseResponse:
         """Create an impulse response from a path to a wav or flac audio file.
 
         Parameters
@@ -128,7 +132,7 @@ class ImpulseResponse(Signal):
         sampling_rate_hz: int,
         constrain_amplitude: bool = False,
         activate_cache: bool = False,
-    ) -> "ImpulseResponse":
+    ) -> ImpulseResponse:
         """Create an impulse response from an array of PCM samples.
 
         Parameters

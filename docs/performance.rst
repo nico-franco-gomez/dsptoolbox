@@ -19,8 +19,8 @@ the accelerated paths::
 
     python -m pip install "dsptoolbox[use-numba]"
 
-It accelerates computationally intensive loops such as the direct DFT,
-complex spectral smoothing, and image-source room impulse response generation.
+It accelerates computationally intensive loops such as the direct DFT
+and complex spectral smoothing.
 Without it, these operations use NumPy/Python implementations, so Numba is
 not required at runtime.
 
@@ -37,7 +37,8 @@ already contain this extension, so end users do not need Rust or Cargo when a
 matching wheel is available.
 
 The compiled functions cover performance-sensitive realtime filtering and
-selected transforms, including FIR/IIR and parallel filter operations, the
+selected transforms, as well as the sum over the image sources of synthetic
+room impulse responses. They include FIR/IIR and parallel filter operations, the
 Laguerre and warping transforms, and wavelet-related calculations. Python
 modules import these functions conditionally and select them at runtime. A
 source checkout without a built extension can therefore still use the Python

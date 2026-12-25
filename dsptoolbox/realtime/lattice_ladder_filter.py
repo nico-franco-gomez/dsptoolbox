@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from ..classes.filter import Filter
 from ..classes.signal import Signal
 from ..standard.enums import FilterCoefficientsType
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _lattice_filtering_fir_rust: Callable | None
 _lattice_filtering_fir_sample_rust: Callable | None
@@ -40,6 +40,24 @@ except ImportError:
     _lattice_ladder_filtering_sos_rust = None
     _lattice_ladder_filtering_sos_sample_rust = None
 
+_lattice_filtering_fir_block_rust: Callable | None
+_lattice_filtering_iir_block_rust: Callable | None
+_lattice_filtering_sos_block_rust: Callable | None
+try:
+    from .._rust import (
+        lattice_filtering_fir_block as _lattice_filtering_fir_block_rust,
+    )
+    from .._rust import (
+        lattice_filtering_iir_block as _lattice_filtering_iir_block_rust,
+    )
+    from .._rust import (
+        lattice_filtering_sos_block as _lattice_filtering_sos_block_rust,
+    )
+except ImportError:
+    _lattice_filtering_fir_block_rust = None
+    _lattice_filtering_iir_block_rust = None
+    _lattice_filtering_sos_block_rust = None
+
 
 class LatticeLadderFilter(RealtimeFilter[float]):
     """This is a class that handles a Lattice/Ladder filter representation.
@@ -61,6 +79,7 @@ class LatticeLadderFilter(RealtimeFilter[float]):
         k_coefficients: NDArray[np.float64],
         c_coefficients: NDArray[np.float64] | None = None,
         sampling_rate_hz: int | None = None,
+        gain: float = 1.0,
     ) -> None:
         """Constructs a lattice or lattice/ladder filter. If `k_coefficients`
         and `c_coefficients` are passed, it is assumed that it is an IIR
@@ -80,6 +99,9 @@ class LatticeLadderFilter(RealtimeFilter[float]):
             second-order sections. Default: `None`.
         sampling_rate_hz : int
             Sampling rate of the filter.
+        gain : float, optional
+            Gain of the output. An FIR lattice alone always has 1 as the first
+            coefficient of its impulse response. Default: 1.
 
         Notes
         -----
@@ -128,6 +150,7 @@ class LatticeLadderFilter(RealtimeFilter[float]):
                 self.iir_filter = False
         self.k = k_coefficients
         self.c = c_coefficients
+        self.gain = gain
         self.sampling_rate_hz = sampling_rate_hz
         self.set_n_channels(1)
 
@@ -167,13 +190,15 @@ class LatticeLadderFilter(RealtimeFilter[float]):
 
         # FIR
         b, a = filt.get_coefficients(FilterCoefficientsType.Ba)
-        b /= b[0]
+        assert b[0] != 0.0, "The first coefficient of an FIR filter cannot be 0"
+        gain = b[0]
+        b /= gain
         k = _get_lattice_coefficients_fir(b)
         assert np.all(np.abs(k) < 1), (
             "Some reflection coefficient was "
             + "equal or larger than zero, this is not supported"
         )
-        return LatticeLadderFilter(k, None, filt.sampling_rate_hz)
+        return LatticeLadderFilter(k, None, filt.sampling_rate_hz, gain)
 
     def set_n_channels(self, n_channels: int) -> None:
         assert n_channels > 0, "At least one channel must be initialized"
@@ -239,9 +264,13 @@ class LatticeLadderFilter(RealtimeFilter[float]):
         elif self.iir_filter and self.c is None:
             raise NotImplementedError("No implementation for all-pole IIR filtering")
 
+        td *= self.gain
         return signal.copy_with_new_time_data(td)
 
     def process_sample(self, x: float, channel: int) -> float:
+        return self.gain * self.__process_sample_without_gain(x, channel)
+
+    def __process_sample_without_gain(self, x: float, channel: int) -> float:
         """Filtering using a lattice ladder structure (general IIR filter). The
         implementation follows [1].
 
@@ -298,6 +327,24 @@ class LatticeLadderFilter(RealtimeFilter[float]):
         ):
             return _lattice_filtering_fir_sample_rust(self.k, x, self.state, channel)
         return self.__lattice_filtering_fir_sample(x, channel)
+
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        function = (
+            _lattice_filtering_fir_block_rust
+            if not self.iir_filter
+            else _lattice_filtering_sos_block_rust
+            if self.sos_filtering
+            else _lattice_filtering_iir_block_rust
+        )
+        if not _in_place(function, block) or self.k.dtype != np.float64:
+            super().process_block(block, channel)
+            return
+        assert function is not None
+        if self.iir_filter:
+            function(self.k, self.c, block, self.state, channel)
+        else:
+            function(self.k, block, self.state, channel)
+        block *= self.gain
 
     def __lattice_ladder_filtering_sos_sample(self, x: float, channel: int) -> float:
         assert self.c is not None, "Ladder coefficients are needed"
@@ -521,7 +568,8 @@ def _get_lattice_ladder_coefficients_iir(
     b : NDArray[np.float64]
         Feedforward coefficients of a filter.
     a : NDArray[np.float64]
-        Feedbackward coefficients.
+        Feedbackward coefficients. They are normalized to the first one, and
+        the shorter vector of both is padded with zeros.
 
     Returns
     -------
@@ -536,6 +584,10 @@ def _get_lattice_ladder_coefficients_iir(
       Signal Processing. Prentice-hall Englewood Cliffs.
 
     """
+    length = max(len(a), len(b))
+    b = np.pad(b / a[0], (0, length - len(b)))
+    a = np.pad(a / a[0], (0, length - len(a)))
+
     N = len(a) - 1
     k = np.zeros(N)
     a_s = np.zeros((N, N))
@@ -577,8 +629,7 @@ def _get_lattice_ladder_coefficients_iir_sos(
 
     """
     # Normalize second-order sections individually
-    if not np.all(sos[:, 3] == 1.0):
-        sos /= sos[:, 3]
+    sos = sos / sos[:, 3:4]
 
     n_sections = sos.shape[0]
     k = np.zeros((n_sections, 2))
@@ -618,6 +669,8 @@ def _get_lattice_coefficients_fir(
     """
     N = len(b) - 1
     k = np.zeros(N)
+    if N == 0:
+        return k
     a_s = np.zeros((N, N))
 
     k[-1] = -b[-1]

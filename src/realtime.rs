@@ -1,63 +1,145 @@
-use numpy::{
-    PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1, PyReadwriteArray2, PyReadwriteArray3,
-    PyReadwriteArray4,
-};
+//! Filters for realtime processing.
+//!
+//! Rule: these functions run in audio threads. They change blocks in place and
+//! never allocate; memory for intermediate results comes from the caller.
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use crate::arrays::{InOut1, InOut2, InOut3, InOut4, Input1, Input2};
+
 pub fn add_functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(fir_filtering_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(fir_filtering_block, module)?)?;
     module.add_function(wrap_pyfunction!(iir_filtering_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(iir_filtering_block, module)?)?;
     module.add_function(wrap_pyfunction!(state_space_filtering_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(state_space_filtering_block, module)?)?;
     module.add_function(wrap_pyfunction!(kautz_filtering_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(kautz_filtering_block, module)?)?;
     module.add_function(wrap_pyfunction!(parallel_filtering_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(parallel_filtering_block, module)?)?;
     module.add_function(wrap_pyfunction!(lattice_filtering_fir, module)?)?;
     module.add_function(wrap_pyfunction!(lattice_filtering_fir_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(lattice_filtering_fir_block, module)?)?;
     module.add_function(wrap_pyfunction!(lattice_filtering_iir, module)?)?;
     module.add_function(wrap_pyfunction!(lattice_filtering_iir_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(lattice_filtering_iir_block, module)?)?;
     module.add_function(wrap_pyfunction!(lattice_filtering_sos, module)?)?;
     module.add_function(wrap_pyfunction!(lattice_filtering_sos_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(lattice_filtering_sos_block, module)?)?;
     module.add_function(wrap_pyfunction!(warped_fir_filtering, module)?)?;
     module.add_function(wrap_pyfunction!(warped_fir_filtering_sample, module)?)?;
     module.add_function(wrap_pyfunction!(warped_fir_filtering_block, module)?)?;
     module.add_function(wrap_pyfunction!(warped_iir_filtering, module)?)?;
     module.add_function(wrap_pyfunction!(warped_iir_filtering_sample, module)?)?;
     module.add_function(wrap_pyfunction!(warped_iir_filtering_block, module)?)?;
+    module.add_function(wrap_pyfunction!(exponential_average_block, module)?)?;
+    module.add_function(wrap_pyfunction!(state_variable_filtering_block, module)?)?;
     Ok(())
 }
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
 fn state_space_filtering_sample(
-    a: PyReadonlyArray2<'_, f64>,
-    b: PyReadonlyArray1<'_, f64>,
-    c: PyReadonlyArray1<'_, f64>,
+    a: Input2<'_, f64>,
+    b: Input1<'_, f64>,
+    c: Input1<'_, f64>,
     d: f64,
     input: f64,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut state: InOut2<'_, f64>,
+    mut next_state: InOut1<'_, f64>,
     channel: usize,
 ) -> PyResult<f64> {
     let a = a.as_array();
     let b = b.as_array();
     let c = c.as_array();
     let mut state = state.as_array_mut();
+    let mut next_state = next_state.as_array_mut();
 
     if a.shape()[0] != a.shape()[1]
         || b.len() != a.shape()[0]
         || c.len() != a.shape()[0]
         || state.shape()[0] != a.shape()[0]
+        || next_state.len() != a.shape()[0]
         || state.shape()[1] <= channel
     {
         return Err(PyValueError::new_err(
             "state-space matrices or state dimensions are invalid",
         ));
     }
+    Ok(state_space_filtering_kernel(
+        &a,
+        &b,
+        &c,
+        d,
+        input,
+        &mut state,
+        &mut next_state,
+        channel,
+    ))
+}
 
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn state_space_filtering_block(
+    a: Input2<'_, f64>,
+    b: Input1<'_, f64>,
+    c: Input1<'_, f64>,
+    d: f64,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut2<'_, f64>,
+    mut next_state: InOut1<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let a = a.as_array();
+    let b = b.as_array();
+    let c = c.as_array();
+    let mut state = state.as_array_mut();
+    let mut next_state = next_state.as_array_mut();
+
+    if a.shape()[0] != a.shape()[1]
+        || b.len() != a.shape()[0]
+        || c.len() != a.shape()[0]
+        || state.shape()[0] != a.shape()[0]
+        || next_state.len() != a.shape()[0]
+        || state.shape()[1] <= channel
+    {
+        return Err(PyValueError::new_err(
+            "state-space matrices or state dimensions are invalid",
+        ));
+    }
+    for value in block.as_array_mut() {
+        *value = state_space_filtering_kernel(
+            &a,
+            &b,
+            &c,
+            d,
+            *value,
+            &mut state,
+            &mut next_state,
+            channel,
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn state_space_filtering_kernel(
+    a: &ndarray::ArrayView2<'_, f64>,
+    b: &ndarray::ArrayView1<'_, f64>,
+    c: &ndarray::ArrayView1<'_, f64>,
+    d: f64,
+    input: f64,
+    state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    next_state: &mut ndarray::ArrayViewMut1<'_, f64>,
+    channel: usize,
+) -> f64 {
     let mut output = d * input;
     for state_index in 0..a.shape()[0] {
         output += c[state_index] * state[(state_index, channel)];
     }
 
-    let mut next_state = vec![0.0; a.shape()[0]];
     for state_index in 0..a.shape()[0] {
         let mut value = b[state_index] * input;
         for previous_state in 0..a.shape()[1] {
@@ -69,22 +151,22 @@ fn state_space_filtering_sample(
         state[(state_index, channel)] = next_state[state_index];
     }
 
-    Ok(output)
+    output
 }
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn kautz_filtering_sample(
-    real_poles: PyReadonlyArray1<'_, f64>,
-    real_coefficients: PyReadonlyArray1<'_, f64>,
-    complex_q: PyReadonlyArray1<'_, f64>,
-    complex_r: PyReadonlyArray1<'_, f64>,
-    complex_coefficients: PyReadonlyArray1<'_, f64>,
+    real_poles: Input1<'_, f64>,
+    real_coefficients: Input1<'_, f64>,
+    complex_q: Input1<'_, f64>,
+    complex_r: Input1<'_, f64>,
+    complex_coefficients: Input1<'_, f64>,
     input: f64,
-    mut real_state: PyReadwriteArray2<'_, f64>,
-    mut real_advance_state: PyReadwriteArray2<'_, f64>,
-    mut complex_state: PyReadwriteArray4<'_, f64>,
-    mut complex_advance_state: PyReadwriteArray3<'_, f64>,
+    mut real_state: InOut2<'_, f64>,
+    mut real_advance_state: InOut2<'_, f64>,
+    mut complex_state: InOut4<'_, f64>,
+    mut complex_advance_state: InOut3<'_, f64>,
     channel: usize,
 ) -> PyResult<f64> {
     let real_poles = real_poles.as_array();
@@ -113,8 +195,94 @@ fn kautz_filtering_sample(
             "invalid Kautz coefficients or state dimensions",
         ));
     }
+    Ok(kautz_filtering_kernel(
+        &real_poles,
+        &real_coefficients,
+        &complex_q,
+        &complex_r,
+        &complex_coefficients,
+        input,
+        &mut real_state,
+        &mut real_advance_state,
+        &mut complex_state,
+        &mut complex_advance_state,
+        channel,
+    ))
+}
 
-    let mut input = input;
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn kautz_filtering_block(
+    real_poles: Input1<'_, f64>,
+    real_coefficients: Input1<'_, f64>,
+    complex_q: Input1<'_, f64>,
+    complex_r: Input1<'_, f64>,
+    complex_coefficients: Input1<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut real_state: InOut2<'_, f64>,
+    mut real_advance_state: InOut2<'_, f64>,
+    mut complex_state: InOut4<'_, f64>,
+    mut complex_advance_state: InOut3<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let real_poles = real_poles.as_array();
+    let real_coefficients = real_coefficients.as_array();
+    let complex_q = complex_q.as_array();
+    let complex_r = complex_r.as_array();
+    let complex_coefficients = complex_coefficients.as_array();
+    let mut real_state = real_state.as_array_mut();
+    let mut real_advance_state = real_advance_state.as_array_mut();
+    let mut complex_state = complex_state.as_array_mut();
+    let mut complex_advance_state = complex_advance_state.as_array_mut();
+
+    if real_poles.len() != real_coefficients.len()
+        || complex_q.len() != complex_r.len()
+        || complex_coefficients.len() != 2 * complex_q.len()
+        || real_state.dim() != (real_poles.len(), real_state.shape()[1])
+        || real_advance_state.dim() != (real_poles.len(), real_advance_state.shape()[1])
+        || real_state.shape()[1] <= channel
+        || real_advance_state.shape()[1] <= channel
+        || complex_state.shape() != [complex_q.len(), 2, 2, complex_state.shape()[3]]
+        || complex_advance_state.shape() != [complex_q.len(), 2, complex_advance_state.shape()[2]]
+        || complex_state.shape()[3] <= channel
+        || complex_advance_state.shape()[2] <= channel
+    {
+        return Err(PyValueError::new_err(
+            "invalid Kautz coefficients or state dimensions",
+        ));
+    }
+    for value in block.as_array_mut() {
+        *value = kautz_filtering_kernel(
+            &real_poles,
+            &real_coefficients,
+            &complex_q,
+            &complex_r,
+            &complex_coefficients,
+            *value,
+            &mut real_state,
+            &mut real_advance_state,
+            &mut complex_state,
+            &mut complex_advance_state,
+            channel,
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn kautz_filtering_kernel(
+    real_poles: &ndarray::ArrayView1<'_, f64>,
+    real_coefficients: &ndarray::ArrayView1<'_, f64>,
+    complex_q: &ndarray::ArrayView1<'_, f64>,
+    complex_r: &ndarray::ArrayView1<'_, f64>,
+    complex_coefficients: &ndarray::ArrayView1<'_, f64>,
+    mut input: f64,
+    real_state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    real_advance_state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    complex_state: &mut ndarray::ArrayViewMut4<'_, f64>,
+    complex_advance_state: &mut ndarray::ArrayViewMut3<'_, f64>,
+    channel: usize,
+) -> f64 {
     let mut output = 0.0;
 
     for section in 0..real_poles.len() {
@@ -153,22 +321,22 @@ fn kautz_filtering_sample(
         input = advanced_output;
     }
 
-    Ok(output)
+    output
 }
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn parallel_filtering_sample(
-    iir_b: PyReadonlyArray2<'_, f64>,
-    iir_a: PyReadonlyArray2<'_, f64>,
-    fir_b: PyReadonlyArray1<'_, f64>,
-    delay_b: PyReadonlyArray1<'_, f64>,
+    iir_b: Input2<'_, f64>,
+    iir_a: Input2<'_, f64>,
+    fir_b: Input1<'_, f64>,
+    delay_b: Input1<'_, f64>,
     input: f64,
-    mut iir_state: PyReadwriteArray3<'_, f64>,
-    mut fir_state: PyReadwriteArray2<'_, f64>,
-    mut fir_index: PyReadwriteArray1<'_, i64>,
-    mut delay_state: PyReadwriteArray2<'_, f64>,
-    mut delay_index: PyReadwriteArray1<'_, i64>,
+    mut iir_state: InOut3<'_, f64>,
+    mut fir_state: InOut2<'_, f64>,
+    mut fir_index: InOut1<'_, i64>,
+    mut delay_state: InOut2<'_, f64>,
+    mut delay_index: InOut1<'_, i64>,
     channel: usize,
 ) -> PyResult<f64> {
     let iir_b = iir_b.as_array();
@@ -196,18 +364,104 @@ fn parallel_filtering_sample(
             "invalid parallel filter coefficients or state dimensions",
         ));
     }
+    validate_fir_state(fir_b.len(), fir_state.shape(), &fir_index, channel)?;
+    validate_fir_state(delay_b.len(), delay_state.shape(), &delay_index, channel)?;
+    Ok(parallel_filtering_kernel(
+        &iir_b,
+        &iir_a,
+        &fir_b,
+        &delay_b,
+        input,
+        &mut iir_state,
+        &mut fir_state,
+        &mut fir_index,
+        &mut delay_state,
+        &mut delay_index,
+        channel,
+    ))
+}
 
-    let mut input = input;
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn parallel_filtering_block(
+    iir_b: Input2<'_, f64>,
+    iir_a: Input2<'_, f64>,
+    fir_b: Input1<'_, f64>,
+    delay_b: Input1<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut iir_state: InOut3<'_, f64>,
+    mut fir_state: InOut2<'_, f64>,
+    mut fir_index: InOut1<'_, i64>,
+    mut delay_state: InOut2<'_, f64>,
+    mut delay_index: InOut1<'_, i64>,
+    channel: usize,
+) -> PyResult<()> {
+    let iir_b = iir_b.as_array();
+    let iir_a = iir_a.as_array();
+    let fir_b = fir_b.as_array();
+    let delay_b = delay_b.as_array();
+    let mut iir_state = iir_state.as_array_mut();
+    let mut fir_state = fir_state.as_array_mut();
+    let mut fir_index = fir_index.as_array_mut();
+    let mut delay_state = delay_state.as_array_mut();
+    let mut delay_index = delay_index.as_array_mut();
+
+    if iir_b.shape() != iir_a.shape()
+        || iir_b.shape()[1] != 3
+        || iir_state.shape() != [iir_b.shape()[0], 2, iir_state.shape()[2]]
+        || fir_state.shape()[0] != fir_b.len().saturating_sub(1)
+        || delay_state.shape()[0] != delay_b.len().saturating_sub(1)
+        || fir_state.shape()[1] <= channel
+        || delay_state.shape()[1] <= channel
+        || iir_state.shape()[2] <= channel
+        || fir_index.len() <= channel
+        || delay_index.len() <= channel
+    {
+        return Err(PyValueError::new_err(
+            "invalid parallel filter coefficients or state dimensions",
+        ));
+    }
+    validate_fir_state(fir_b.len(), fir_state.shape(), &fir_index, channel)?;
+    validate_fir_state(delay_b.len(), delay_state.shape(), &delay_index, channel)?;
+    for value in block.as_array_mut() {
+        *value = parallel_filtering_kernel(
+            &iir_b,
+            &iir_a,
+            &fir_b,
+            &delay_b,
+            *value,
+            &mut iir_state,
+            &mut fir_state,
+            &mut fir_index,
+            &mut delay_state,
+            &mut delay_index,
+            channel,
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parallel_filtering_kernel(
+    iir_b: &ndarray::ArrayView2<'_, f64>,
+    iir_a: &ndarray::ArrayView2<'_, f64>,
+    fir_b: &ndarray::ArrayView1<'_, f64>,
+    delay_b: &ndarray::ArrayView1<'_, f64>,
+    mut input: f64,
+    iir_state: &mut ndarray::ArrayViewMut3<'_, f64>,
+    fir_state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    fir_index: &mut ndarray::ArrayViewMut1<'_, i64>,
+    delay_state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    delay_index: &mut ndarray::ArrayViewMut1<'_, i64>,
+    channel: usize,
+) -> f64 {
     let mut output = 0.0;
 
-    if fir_b.len() > 1 {
-        output += process_fir_sample(&fir_b, input, &mut fir_state, &mut fir_index, channel)?;
-    } else if fir_b.len() == 1 {
-        output += fir_b[0] * input;
+    if !fir_b.is_empty() {
+        output += fir_filtering_kernel(fir_b, input, fir_state, fir_index, channel);
     }
-
     if delay_b.len() > 1 {
-        input = process_fir_sample(&delay_b, input, &mut delay_state, &mut delay_index, channel)?;
+        input = fir_filtering_kernel(delay_b, input, delay_state, delay_index, channel);
     }
 
     for section in 0..iir_b.shape()[0] {
@@ -220,91 +474,140 @@ fn parallel_filtering_sample(
         output += section_output;
     }
 
-    Ok(output)
+    output
 }
 
-fn process_fir_sample(
-    coefficients: &ndarray::ArrayView1<'_, f64>,
-    input: f64,
-    state: &mut ndarray::ArrayViewMut2<'_, f64>,
-    index: &mut ndarray::ArrayViewMut1<'_, i64>,
+/// The circular state has to have an entry for each coefficient after the first
+/// one, and its index has to point to one of them.
+fn validate_fir_state(
+    coefficient_count: usize,
+    state_shape: &[usize],
+    index: &ndarray::ArrayViewMut1<'_, i64>,
     channel: usize,
-) -> PyResult<f64> {
-    let order = coefficients.len() - 1;
-    if index[channel] < 0 || index[channel] as usize >= order {
+) -> PyResult<()> {
+    let order = coefficient_count.saturating_sub(1);
+    if state_shape[0] != order {
+        return Err(PyValueError::new_err(
+            "state length must match FIR filter order",
+        ));
+    }
+    if state_shape[1] <= channel || index.len() <= channel {
+        return Err(PyValueError::new_err(
+            "filter state does not contain the requested channel",
+        ));
+    }
+    if order > 0 && (index[channel] < 0 || index[channel] as usize >= order) {
         return Err(PyValueError::new_err(
             "FIR state index must point inside the circular state",
         ));
     }
-    let write_index = index[channel] as usize;
-    let mut output = coefficients[0] * input;
-    for coefficient in 0..order {
-        let read_index = (write_index + order - coefficient) % order;
-        output += state[(read_index, channel)] * coefficients[coefficient + 1];
+    Ok(())
+}
+
+/// Sum of the products of `b` with the reversed `x`, both of one length.
+/// Several sums side by side do not wait for each other.
+fn convolve(x: &[f64], b: &[f64]) -> f64 {
+    const LANES: usize = 8;
+    let mut sums = [0.0; LANES];
+    let ((x_rest, x_blocks), (b_blocks, b_rest)) =
+        (x.as_rchunks::<LANES>(), b.as_chunks::<LANES>());
+    let rest = x_rest.iter().rev().zip(b_rest);
+    let rest: f64 = rest.map(|(x, b)| x * b).sum();
+    for (x, b) in x_blocks.iter().rev().zip(b_blocks) {
+        for lane in 0..LANES {
+            sums[lane] += x[LANES - 1 - lane] * b[lane];
+        }
     }
-    let next_write_index = (write_index + 1) % order;
-    state[(next_write_index, channel)] = input;
-    index[channel] = next_write_index as i64;
-    Ok(output)
+    sums.iter().sum::<f64>() + rest
+}
+
+fn fir_filtering_kernel(
+    b: &ndarray::ArrayView1<'_, f64>,
+    input: f64,
+    state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    index: &mut ndarray::ArrayViewMut1<'_, i64>,
+    channel: usize,
+) -> f64 {
+    let order = b.len() - 1;
+    let mut output = b[0] * input;
+    if order == 0 {
+        return output;
+    }
+    let newest = index[channel] as usize;
+    let mut history = state.column_mut(channel);
+    // from the newest sample back to the start of the buffer, then from its end
+    if let (Some(x), Some(b)) = (history.as_slice(), b.as_slice()) {
+        let (recent, older) = x.split_at(newest + 1);
+        output += convolve(recent, &b[1..=recent.len()]) + convolve(older, &b[recent.len() + 1..]);
+    } else {
+        let recent = history.slice(ndarray::s![..=newest]);
+        let older = history.slice(ndarray::s![newest + 1..]);
+        for (x, coefficient) in recent
+            .iter()
+            .rev()
+            .chain(older.iter().rev())
+            .zip(b.iter().skip(1))
+        {
+            output += x * coefficient;
+        }
+    }
+    let next = if newest + 1 == order { 0 } else { newest + 1 };
+    history[next] = input;
+    index[channel] = next as i64;
+    output
 }
 
 #[pyfunction]
 fn fir_filtering_sample(
-    b: PyReadonlyArray1<'_, f64>,
+    b: Input1<'_, f64>,
     input: f64,
-    mut state: PyReadwriteArray2<'_, f64>,
-    mut current_state_ind: PyReadwriteArray1<'_, i64>,
+    mut state: InOut2<'_, f64>,
+    mut current_state_ind: InOut1<'_, i64>,
     channel: usize,
 ) -> PyResult<f64> {
     let b = b.as_array();
     let mut state = state.as_array_mut();
     let mut current_state_ind = current_state_ind.as_array_mut();
-
     if b.is_empty() {
         return Err(PyValueError::new_err("FIR coefficients cannot be empty"));
     }
-    if state.shape()[0] != b.len() - 1 {
-        return Err(PyValueError::new_err(
-            "state length must match FIR filter order",
-        ));
-    }
-    if state.shape()[1] <= channel || current_state_ind.len() <= channel {
-        return Err(PyValueError::new_err(
-            "filter state does not contain the requested channel",
-        ));
-    }
+    validate_fir_state(b.len(), state.shape(), &current_state_ind, channel)?;
+    Ok(fir_filtering_kernel(
+        &b,
+        input,
+        &mut state,
+        &mut current_state_ind,
+        channel,
+    ))
+}
 
-    let order = b.len() - 1;
-    if order == 0 {
-        return Ok(b[0] * input);
+#[pyfunction]
+fn fir_filtering_block(
+    b: Input1<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut2<'_, f64>,
+    mut current_state_ind: InOut1<'_, i64>,
+    channel: usize,
+) -> PyResult<()> {
+    let b = b.as_array();
+    let mut state = state.as_array_mut();
+    let mut current_state_ind = current_state_ind.as_array_mut();
+    if b.is_empty() {
+        return Err(PyValueError::new_err("FIR coefficients cannot be empty"));
     }
-
-    let write_index = current_state_ind[channel];
-    if write_index < 0 || write_index as usize >= order {
-        return Err(PyValueError::new_err(
-            "FIR state index must point inside the circular state",
-        ));
+    validate_fir_state(b.len(), state.shape(), &current_state_ind, channel)?;
+    for value in block.as_array_mut() {
+        *value = fir_filtering_kernel(&b, *value, &mut state, &mut current_state_ind, channel);
     }
-    let write_index = write_index as usize;
-
-    let mut output = b[0] * input;
-    for coefficient in 0..order {
-        let read_index = (write_index + order - coefficient) % order;
-        output += state[(read_index, channel)] * b[coefficient + 1];
-    }
-
-    let next_write_index = (write_index + 1) % order;
-    state[(next_write_index, channel)] = input;
-    current_state_ind[channel] = next_write_index as i64;
-    Ok(output)
+    Ok(())
 }
 
 #[pyfunction]
 fn iir_filtering_sample(
-    b: PyReadonlyArray1<'_, f64>,
-    a: PyReadonlyArray1<'_, f64>,
+    b: Input1<'_, f64>,
+    a: Input1<'_, f64>,
     input: f64,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut state: InOut2<'_, f64>,
     channel: usize,
 ) -> PyResult<f64> {
     let b = b.as_array();
@@ -321,10 +624,47 @@ fn iir_filtering_sample(
             "IIR state shape does not match the filter order and channel",
         ));
     }
+    Ok(iir_filtering_kernel(&b, &a, input, &mut state, channel))
+}
 
+#[pyfunction]
+fn iir_filtering_block(
+    b: Input1<'_, f64>,
+    a: Input1<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut2<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let b = b.as_array();
+    let a = a.as_array();
+    let mut state = state.as_array_mut();
+
+    if b.is_empty() || b.len() != a.len() {
+        return Err(PyValueError::new_err(
+            "IIR coefficient vectors must be non-empty and equally sized",
+        ));
+    }
+    if state.shape()[0] != b.len() - 1 || state.shape()[1] <= channel {
+        return Err(PyValueError::new_err(
+            "IIR state shape does not match the filter order and channel",
+        ));
+    }
+    for value in block.as_array_mut() {
+        *value = iir_filtering_kernel(&b, &a, *value, &mut state, channel);
+    }
+    Ok(())
+}
+
+fn iir_filtering_kernel(
+    b: &ndarray::ArrayView1<'_, f64>,
+    a: &ndarray::ArrayView1<'_, f64>,
+    input: f64,
+    state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    channel: usize,
+) -> f64 {
     let order = b.len() - 1;
     if order == 0 {
-        return Ok(b[0] * input);
+        return b[0] * input;
     }
 
     let output = b[0] * input + state[(0, channel)];
@@ -333,14 +673,14 @@ fn iir_filtering_sample(
             + state[(coefficient + 1, channel)];
     }
     state[(order - 1, channel)] = input * b[order] - output * a[order];
-    Ok(output)
+    output
 }
 
 #[pyfunction]
 fn lattice_filtering_fir(
-    k: PyReadonlyArray1<'_, f64>,
-    mut td: PyReadwriteArray2<'_, f64>,
-    mut state: PyReadwriteArray2<'_, f64>,
+    k: Input1<'_, f64>,
+    mut td: InOut2<'_, f64>,
+    mut state: InOut2<'_, f64>,
 ) -> PyResult<()> {
     let k = k.as_array();
     let mut td = td.as_array_mut();
@@ -378,15 +718,39 @@ fn lattice_filtering_fir(
 
 #[pyfunction]
 fn lattice_filtering_fir_sample(
-    k: PyReadonlyArray1<'_, f64>,
+    k: Input1<'_, f64>,
     input: f64,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut state: InOut2<'_, f64>,
     channel: usize,
 ) -> PyResult<f64> {
     let k = k.as_array();
     let mut state = state.as_array_mut();
     validate_lattice_fir_state(state.shape(), k.len(), channel + 1)?;
+    Ok(lattice_filtering_fir_kernel(&k, input, &mut state, channel))
+}
 
+#[pyfunction]
+fn lattice_filtering_fir_block(
+    k: Input1<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut2<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let k = k.as_array();
+    let mut state = state.as_array_mut();
+    validate_lattice_fir_state(state.shape(), k.len(), channel + 1)?;
+    for value in block.as_array_mut() {
+        *value = lattice_filtering_fir_kernel(&k, *value, &mut state, channel);
+    }
+    Ok(())
+}
+
+fn lattice_filtering_fir_kernel(
+    k: &ndarray::ArrayView1<'_, f64>,
+    input: f64,
+    state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    channel: usize,
+) -> f64 {
     let mut output = input;
     let mut previous = output;
     for coefficient in 0..k.len() {
@@ -396,15 +760,15 @@ fn lattice_filtering_fir_sample(
         previous = next;
     }
 
-    Ok(output)
+    output
 }
 
 #[pyfunction]
 fn lattice_filtering_iir(
-    k: PyReadonlyArray1<'_, f64>,
-    c: PyReadonlyArray1<'_, f64>,
-    mut td: PyReadwriteArray2<'_, f64>,
-    mut state: PyReadwriteArray2<'_, f64>,
+    k: Input1<'_, f64>,
+    c: Input1<'_, f64>,
+    mut td: InOut2<'_, f64>,
+    mut state: InOut2<'_, f64>,
 ) -> PyResult<()> {
     let k = k.as_array();
     let c = c.as_array();
@@ -452,18 +816,46 @@ fn lattice_filtering_iir(
 
 #[pyfunction]
 fn lattice_filtering_iir_sample(
-    k: PyReadonlyArray1<'_, f64>,
-    c: PyReadonlyArray1<'_, f64>,
+    k: Input1<'_, f64>,
+    c: Input1<'_, f64>,
     input: f64,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut state: InOut2<'_, f64>,
     channel: usize,
 ) -> PyResult<f64> {
     let k = k.as_array();
     let c = c.as_array();
     let mut state = state.as_array_mut();
     validate_lattice_iir_state(state.shape(), k.len(), c.len(), channel + 1)?;
+    Ok(lattice_filtering_iir_kernel(
+        &k, &c, input, &mut state, channel,
+    ))
+}
 
-    let mut input = input;
+#[pyfunction]
+fn lattice_filtering_iir_block(
+    k: Input1<'_, f64>,
+    c: Input1<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut2<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let k = k.as_array();
+    let c = c.as_array();
+    let mut state = state.as_array_mut();
+    validate_lattice_iir_state(state.shape(), k.len(), c.len(), channel + 1)?;
+    for value in block.as_array_mut() {
+        *value = lattice_filtering_iir_kernel(&k, &c, *value, &mut state, channel);
+    }
+    Ok(())
+}
+
+fn lattice_filtering_iir_kernel(
+    k: &ndarray::ArrayView1<'_, f64>,
+    c: &ndarray::ArrayView1<'_, f64>,
+    mut input: f64,
+    state: &mut ndarray::ArrayViewMut2<'_, f64>,
+    channel: usize,
+) -> f64 {
     let mut low_output = 0.0;
     for coefficient in (0..k.len()).rev() {
         input += state[(coefficient, channel)] * k[coefficient];
@@ -475,15 +867,15 @@ fn lattice_filtering_iir_sample(
     }
     state[(0, channel)] = input;
 
-    Ok(input * c[0] + low_output)
+    input * c[0] + low_output
 }
 
 #[pyfunction]
 fn lattice_filtering_sos(
-    k: PyReadonlyArray2<'_, f64>,
-    c: PyReadonlyArray2<'_, f64>,
-    mut td: PyReadwriteArray2<'_, f64>,
-    mut state: PyReadwriteArray3<'_, f64>,
+    k: Input2<'_, f64>,
+    c: Input2<'_, f64>,
+    mut td: InOut2<'_, f64>,
+    mut state: InOut3<'_, f64>,
 ) -> PyResult<()> {
     let k = k.as_array();
     let c = c.as_array();
@@ -533,18 +925,46 @@ fn lattice_filtering_sos(
 
 #[pyfunction]
 fn lattice_filtering_sos_sample(
-    k: PyReadonlyArray2<'_, f64>,
-    c: PyReadonlyArray2<'_, f64>,
+    k: Input2<'_, f64>,
+    c: Input2<'_, f64>,
     input: f64,
-    mut state: PyReadwriteArray3<'_, f64>,
+    mut state: InOut3<'_, f64>,
     channel: usize,
 ) -> PyResult<f64> {
     let k = k.as_array();
     let c = c.as_array();
     let mut state = state.as_array_mut();
     validate_lattice_sos_state(state.shape(), k.shape(), c.shape(), channel + 1)?;
+    Ok(lattice_filtering_sos_kernel(
+        &k, &c, input, &mut state, channel,
+    ))
+}
 
-    let mut input = input;
+#[pyfunction]
+fn lattice_filtering_sos_block(
+    k: Input2<'_, f64>,
+    c: Input2<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut3<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let k = k.as_array();
+    let c = c.as_array();
+    let mut state = state.as_array_mut();
+    validate_lattice_sos_state(state.shape(), k.shape(), c.shape(), channel + 1)?;
+    for value in block.as_array_mut() {
+        *value = lattice_filtering_sos_kernel(&k, &c, *value, &mut state, channel);
+    }
+    Ok(())
+}
+
+fn lattice_filtering_sos_kernel(
+    k: &ndarray::ArrayView2<'_, f64>,
+    c: &ndarray::ArrayView2<'_, f64>,
+    mut input: f64,
+    state: &mut ndarray::ArrayViewMut3<'_, f64>,
+    channel: usize,
+) -> f64 {
     for section in 0..k.shape()[0] {
         let mut low_output = 0.0;
 
@@ -561,7 +981,7 @@ fn lattice_filtering_sos_sample(
         input = input * c[(section, 0)] + low_output;
     }
 
-    Ok(input)
+    input
 }
 
 fn validate_lattice_fir_state(
@@ -622,10 +1042,10 @@ fn validate_lattice_sos_state(
 
 #[pyfunction]
 fn warped_fir_filtering(
-    b: PyReadonlyArray1<'_, f64>,
+    b: Input1<'_, f64>,
     warp: f64,
-    mut td: PyReadwriteArray2<'_, f64>,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut td: InOut2<'_, f64>,
+    mut state: InOut2<'_, f64>,
 ) -> PyResult<()> {
     let b = b.as_array();
     let mut td = td.as_array_mut();
@@ -644,10 +1064,10 @@ fn warped_fir_filtering(
 
 #[pyfunction]
 fn warped_fir_filtering_sample(
-    b: PyReadonlyArray1<'_, f64>,
+    b: Input1<'_, f64>,
     warp: f64,
     input: f64,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut state: InOut2<'_, f64>,
     channel: usize,
 ) -> PyResult<f64> {
     let b = b.as_array();
@@ -660,24 +1080,18 @@ fn warped_fir_filtering_sample(
 
 #[pyfunction]
 fn warped_fir_filtering_block(
-    b: PyReadonlyArray1<'_, f64>,
+    b: Input1<'_, f64>,
     warp: f64,
-    input: PyReadonlyArray1<'_, f64>,
-    mut output: PyReadwriteArray1<'_, f64>,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut2<'_, f64>,
     channel: usize,
 ) -> PyResult<()> {
     let b = b.as_array();
-    let input = input.as_array();
-    let mut output = output.as_array_mut();
     let mut state = state.as_array_mut();
     validate_warped_state(state.shape(), b.len(), channel + 1)?;
-    if input.len() != output.len() {
-        return Err(PyValueError::new_err("input and output lengths must match"));
-    }
 
-    for sample in 0..input.len() {
-        output[sample] = process_warped_fir_sample(&b, warp, input[sample], &mut state, channel);
+    for value in block.as_array_mut() {
+        *value = process_warped_fir_sample(&b, warp, *value, &mut state, channel);
     }
 
     Ok(())
@@ -685,11 +1099,11 @@ fn warped_fir_filtering_block(
 
 #[pyfunction]
 fn warped_iir_filtering(
-    b: PyReadonlyArray1<'_, f64>,
-    sigmas: PyReadonlyArray1<'_, f64>,
+    b: Input1<'_, f64>,
+    sigmas: Input1<'_, f64>,
     warp: f64,
-    mut td: PyReadwriteArray2<'_, f64>,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut td: InOut2<'_, f64>,
+    mut state: InOut2<'_, f64>,
 ) -> PyResult<()> {
     let b = b.as_array();
     let sigmas = sigmas.as_array();
@@ -715,11 +1129,11 @@ fn warped_iir_filtering(
 
 #[pyfunction]
 fn warped_iir_filtering_sample(
-    b: PyReadonlyArray1<'_, f64>,
-    sigmas: PyReadonlyArray1<'_, f64>,
+    b: Input1<'_, f64>,
+    sigmas: Input1<'_, f64>,
     warp: f64,
     input: f64,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut state: InOut2<'_, f64>,
     channel: usize,
 ) -> PyResult<f64> {
     let b = b.as_array();
@@ -733,29 +1147,85 @@ fn warped_iir_filtering_sample(
 
 #[pyfunction]
 fn warped_iir_filtering_block(
-    b: PyReadonlyArray1<'_, f64>,
-    sigmas: PyReadonlyArray1<'_, f64>,
+    b: Input1<'_, f64>,
+    sigmas: Input1<'_, f64>,
     warp: f64,
-    input: PyReadonlyArray1<'_, f64>,
-    mut output: PyReadwriteArray1<'_, f64>,
-    mut state: PyReadwriteArray2<'_, f64>,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut2<'_, f64>,
     channel: usize,
 ) -> PyResult<()> {
     let b = b.as_array();
     let sigmas = sigmas.as_array();
-    let input = input.as_array();
-    let mut output = output.as_array_mut();
     let mut state = state.as_array_mut();
     validate_warped_iir_state(state.shape(), b.len(), sigmas.len(), channel + 1)?;
-    if input.len() != output.len() {
-        return Err(PyValueError::new_err("input and output lengths must match"));
+
+    for value in block.as_array_mut() {
+        *value = process_warped_iir_sample(&b, &sigmas, warp, *value, &mut state, channel);
     }
 
-    for sample in 0..input.len() {
-        output[sample] =
-            process_warped_iir_sample(&b, &sigmas, warp, input[sample], &mut state, channel);
+    Ok(())
+}
+
+#[pyfunction]
+fn exponential_average_block(
+    increase_coefficient: f64,
+    decrease_coefficient: f64,
+    mut block: InOut1<'_, f64>,
+    mut state: InOut2<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let mut state = state.as_array_mut();
+    if state.shape()[0] == 0 || state.shape()[1] <= channel {
+        return Err(PyValueError::new_err(
+            "filter state does not contain the requested channel",
+        ));
     }
 
+    let mut y = state[[0, channel]];
+    for value in block.as_array_mut() {
+        let coefficient = if *value > y {
+            increase_coefficient
+        } else {
+            decrease_coefficient
+        };
+        y = *value * coefficient + (1.0 - coefficient) * y;
+        *value = y;
+    }
+    state[[0, channel]] = y;
+
+    Ok(())
+}
+
+/// `block` has the shape (samples, 4): the input is in its first column, and is
+/// replaced by the lowpass, highpass, bandpass and allpass outputs.
+#[pyfunction]
+fn state_variable_filtering_block(
+    g: f64,
+    resonance: f64,
+    scale: f64,
+    mut block: InOut2<'_, f64>,
+    mut state: InOut2<'_, f64>,
+    channel: usize,
+) -> PyResult<()> {
+    let mut block = block.as_array_mut();
+    let mut state = state.as_array_mut();
+    if block.shape()[1] != 4 || state.shape()[0] != 2 || state.shape()[1] <= channel {
+        return Err(PyValueError::new_err(
+            "block must have four columns, and the state the requested channel",
+        ));
+    }
+    for mut row in block.rows_mut() {
+        let (first, second) = (state[(0, channel)], state[(1, channel)]);
+        let highpass = (row[0] - (resonance + g) * first - second) * scale;
+        let bandpass = g * highpass + first;
+        let lowpass = g * bandpass + second;
+        state[(0, channel)] = g * highpass + bandpass;
+        state[(1, channel)] = g * bandpass + lowpass;
+        row[0] = lowpass;
+        row[1] = highpass;
+        row[2] = bandpass;
+        row[3] = lowpass - resonance * bandpass + highpass;
+    }
     Ok(())
 }
 

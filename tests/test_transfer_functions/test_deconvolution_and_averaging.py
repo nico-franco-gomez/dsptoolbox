@@ -7,6 +7,7 @@ import os
 from os.path import join
 
 import numpy as np
+import pytest
 
 import dsptoolbox as dsp
 
@@ -104,6 +105,51 @@ class TestTransferFunctionsModule:
         expected[0] = 1.0
         np.testing.assert_allclose(h.time_data[:, 0], expected, atol=1e-9)
 
+    def test_spectral_deconvolve_recovers_delay_for_any_length(self):
+        """A delayed copy must deconvolve to an impulse at the delay for
+        lengths that are not fast FFT lengths, with and without padding and
+        regularization. The spectra used to have the fast FFT length while
+        the inverse FFT used the signal length, which smeared the IR.
+
+        """
+        fs = 8_000
+        delay = 37
+        rng = np.random.default_rng(1)
+        for n in (1_009, 3_001, 4_096):
+            x = np.zeros(n)
+            x[: n // 2] = rng.normal(0, 1, n // 2)
+            y = np.roll(x, delay)
+            for padding in (False, True):
+                for regularization, start_stop in ((False, None), (True, [50, 3_000])):
+                    h = dsp.transfer_functions.spectral_deconvolve(
+                        dsp.Signal(None, y, fs),
+                        dsp.Signal(None, x, fs),
+                        apply_regularization=regularization,
+                        start_stop_hz=start_stop,
+                        padding=padding,
+                    ).time_data[:, 0]
+                    assert int(np.argmax(np.abs(h))) == delay
+                    if not regularization:
+                        expected = np.zeros(h.size)
+                        expected[delay] = 1.0
+                        np.testing.assert_allclose(h, expected, atol=1e-8)
+
+    def test_spectral_deconvolve_ignores_spectrum_parameters(self):
+        """The result does not depend on the signals' spectrum scaling."""
+        fs = 8_000
+        rng = np.random.default_rng(2)
+        x = rng.normal(0, 1, 1_000)
+        y = np.roll(x, 10)
+        reference = dsp.transfer_functions.spectral_deconvolve(
+            dsp.Signal(None, y, fs), dsp.Signal(None, x, fs), apply_regularization=False
+        )
+        num = dsp.Signal(None, y, fs)
+        num.spectrum_scaling = dsp.SpectrumScaling.AmplitudeSpectrum
+        h = dsp.transfer_functions.spectral_deconvolve(
+            num, dsp.Signal(None, x, fs), apply_regularization=False
+        )
+        np.testing.assert_allclose(h.time_data, reference.time_data, atol=1e-10)
+
     def test_compute_transfer_function(self):
         # Multi-channel
         dsp.transfer_functions.compute_transfer_function(
@@ -127,6 +173,48 @@ class TestTransferFunctionsModule:
         )
         # Coherence should have been saved alongside the transfer function
         h.plot_coherence()
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            dsp.transfer_functions.TransferFunctionType.H1,
+            dsp.transfer_functions.TransferFunctionType.H2,
+            dsp.transfer_functions.TransferFunctionType.H3,
+        ],
+    )
+    def test_compute_transfer_function_known_system(self, mode):
+        """Gain 0.5 and a delay of 3 samples: H = 0.5 exp(-j w 3). With the
+        default (amplitude) spectrum scaling the estimators returned the
+        square root of H."""
+        fs = 48000
+        x = np.random.default_rng(1).standard_normal(4 * fs)
+        y = 0.5 * np.r_[np.zeros(3), x[:-3]]
+        h = dsp.transfer_functions.compute_transfer_function(
+            dsp.Signal(None, y, fs), dsp.Signal(None, x, fs), 4096, mode
+        )
+        f = h.frequency_vector_hz
+        expected = 0.5 * np.exp(-2j * np.pi * f * 3 / fs)
+        sel = (f > 50) & (f < 20000)
+        np.testing.assert_allclose(h.spectral_data[sel, 0], expected[sel], atol=5e-3)
+        np.testing.assert_allclose(h.coherence[sel, 0], 1.0, atol=5e-3)
+
+    def test_compute_transfer_function_coherence_with_noise(self):
+        """Uncorrelated output noise of the same power as the response:
+        coherence 1/2 (it was its square root, ~0.71)."""
+        fs = 48000
+        rng = np.random.default_rng(2)
+        x = rng.standard_normal(20 * fs)
+        y = 0.5 * x + 0.5 * rng.standard_normal(x.size)
+        h = dsp.transfer_functions.compute_transfer_function(
+            dsp.Signal(None, y, fs),
+            dsp.Signal(None, x, fs),
+            1024,
+            dsp.transfer_functions.TransferFunctionType.H1,
+        )
+        assert np.mean(h.coherence[10:-10, 0]) == pytest.approx(0.5, abs=0.02)
+        assert np.mean(np.abs(h.spectral_data[10:-10, 0])) == pytest.approx(
+            0.5, abs=0.02
+        )
 
     def test_average_irs(self):
         h = dsp.transfer_functions.spectral_deconvolve(self.y_st, self.x)
@@ -240,3 +328,58 @@ class TestTransferFunctionsModule:
                 ir, time_average=time_average, normalize_energy=False
             )
             assert not np.allclose(on.time_data, off.time_data)
+
+
+@pytest.mark.parametrize(
+    "noise_at_input, expected", [(False, (0.5, 1.0)), (True, (0.25, 0.5))]
+)
+def test_bias_of_the_transfer_function_estimators(noise_at_input, expected):
+    """Gain of 0.5, with uncorrelated noise as strong as the signal it is added
+    to. H1 is only right with noise at the output, H2 only with noise at the
+    input: they are off by 1 + noise/signal. H3 is their geometric mean."""
+    fs = 8000
+    rng = np.random.default_rng(3)
+    u = rng.normal(0, 0.1, 60 * fs)
+    noise = rng.normal(0, 0.1, 60 * fs)
+    x = u + noise if noise_at_input else u
+    y = 0.5 * u if noise_at_input else 0.5 * (u + noise)
+    kinds = dsp.transfer_functions.TransferFunctionType
+    for mode, value in (
+        (kinds.H1, expected[0]),
+        (kinds.H2, expected[1]),
+        (kinds.H3, np.sqrt(expected[0] * expected[1])),
+    ):
+        h = dsp.transfer_functions.compute_transfer_function(
+            dsp.Signal(None, y, fs), dsp.Signal(None, x, fs), 256, mode
+        )
+        # About 3700 averages: standard deviation of 2 % per bin, 0.2 % of the mean
+        assert np.mean(np.abs(h.spectral_data[2:-2, 0])) == pytest.approx(
+            value, rel=0.01
+        )
+        assert np.max(np.abs(np.angle(h.spectral_data[2:-2, 0]))) < 0.1
+
+
+def test_transfer_function_of_channel_pairs():
+    """Several inputs: each output belongs to the input of the same channel. A
+    single input belongs to all outputs."""
+    fs = 8000
+    x = np.random.default_rng(4).normal(0, 0.1, (fs, 2))
+    gains = np.array([0.5, -2.0])
+    h1 = dsp.transfer_functions.TransferFunctionType.H1
+    for td_in, td_out in ((x, x * gains), (x[:, :1], x[:, :1] * gains)):
+        h = dsp.transfer_functions.compute_transfer_function(
+            dsp.Signal(None, td_out, fs), dsp.Signal(None, td_in, fs), 256, h1
+        )
+        # The first bins are affected by the detrending
+        np.testing.assert_allclose(
+            h.spectral_data[3:], np.tile(gains, (len(h) - 3, 1)), atol=1e-9
+        )
+
+
+def test_average_of_the_spectra_of_any_length():
+    """1009 is a prime: the spectrum would be padded to a fast FFT length."""
+    x = np.random.default_rng(1).normal(0, 0.1, 1009)
+    average = dsp.transfer_functions.average_irs(
+        dsp.ImpulseResponse(None, np.stack([x, x], axis=1), 8000), time_average=False
+    )
+    np.testing.assert_allclose(average.time_data[:, 0], x, atol=1e-12)

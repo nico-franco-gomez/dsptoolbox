@@ -104,7 +104,7 @@ def _fractional_octave_smoothing(
         vector = vector[..., None]
 
     # Normalize window
-    window /= window.sum()
+    window = window / window.sum()
 
     # Smoothe by convolving with window (output is centered)
     n_window_half = n_window // 2
@@ -142,8 +142,9 @@ def _get_smoothing_factor_ema(
     relaxation_time_s: float, sampling_rate_hz: int, accuracy: float = 0.95
 ) -> float:
     """This computes the smoothing factor needed for a single-pole IIR,
-    or exponential moving averager. The returned value (alpha) should be used
-    as follows::
+    or exponential moving averager.
+
+    The returned value (alpha) should be used as follows::
 
         y[n] = alpha * x[n] + (1-alpha)*y[n-1]
 

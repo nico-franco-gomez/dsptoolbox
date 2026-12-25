@@ -103,6 +103,25 @@ class TestGeneratorsModule:
                 rng=121,
             )
 
+    def test_short_pink_noise_avoids_zero_frequency_nan(self):
+        pink_noise = dsp.generators.noise(
+            type_of_noise=dsp.generators.NoiseType.Pink,
+            length_seconds=0.02,
+            sampling_rate_hz=100,
+            fade=None,
+            rng=122,
+        )
+        assert np.isfinite(pink_noise.time_data).all()
+
+        with pytest.raises(ValueError, match="at least two samples"):
+            dsp.generators.noise(
+                type_of_noise=dsp.generators.NoiseType.Pink,
+                length_seconds=0.01,
+                sampling_rate_hz=100,
+                fade=None,
+                rng=123,
+            )
+
     def test_chirp(self):
         dsp.generators.chirp(
             type_of_chirp=dsp.generators.ChirpType.Logarithmic,
@@ -311,6 +330,36 @@ class TestGeneratorsModule:
             uncorrelated=False,
         )
 
+    @pytest.mark.parametrize("mode", list(dsp.generators.WaveForm))
+    def test_uncorrelated_oscillator_retains_the_waveform(self, mode):
+        """Every channel is the waveform without phase shift, delayed by another
+        part of its period."""
+        fs, frequency_hz = 8_000, 100.0
+
+        def spectrum(uncorrelated):
+            """Only the harmonics, which are at every 100th bin."""
+            td = dsp.generators.oscillator(
+                frequency_hz,
+                fs,
+                1.0,
+                mode,
+                number_of_channels=3,
+                uncorrelated=uncorrelated,
+                fade=None,
+                rng=1,
+            ).time_data
+            return np.fft.rfft(td, axis=0)[100:4000:100]
+
+        # The gain differs, since the peak level refers to the samples, which
+        # are at other times
+        plain, shifted = (spectrum(u) / np.abs(spectrum(u)[0]) for u in (False, True))
+        shift = np.angle(shifted[0] / plain[0])
+        assert np.min(np.diff(np.sort(shift))) > 0.1
+        order = np.arange(1, 40)[:, None]
+        np.testing.assert_allclose(
+            shifted, plain * np.exp(1j * order * shift), atol=1e-9
+        )
+
     def test_oscillator_harmonic_matches_fft_peak_frequency_and_amplitude(self):
         """A pure `Harmonic` tone at a frequency landing exactly on an FFT
         bin (no fade, no leakage) should have its `rfft` peak at exactly
@@ -494,3 +543,91 @@ class TestTimeVectorSpacing:
         crossings = np.where(np.diff(np.signbit(td)))[0]
         final_period_samples = np.diff(crossings)[-1] * 2
         np.testing.assert_allclose(fs / final_period_samples, range_hz[1], rtol=2e-3)
+
+
+@pytest.mark.parametrize(
+    "name,slope_db_per_octave",
+    [
+        ("white_noise", 0.0),
+        ("pink_noise", -3.0),
+        ("red_noise", -6.0),
+        ("blue_noise", 3.0),
+    ],
+)
+def test_coloured_noise(name, slope_db_per_octave):
+    fs = 48000
+    gen = getattr(dsp.generators, name)
+    n = gen(20.0, fs, rms_dbfs=-30.0, number_of_channels=2, rng=1)
+    x = n.time_data
+    assert x.shape == (20 * fs, 2)
+    np.testing.assert_allclose(20 * np.log10(np.sqrt(np.mean(x**2, axis=0))), -30.0)
+    assert not np.allclose(x[:, 0], x[:, 1])  # independent channels
+    # Slope of the power spectral density between 100 Hz and 10 kHz
+    from scipy.signal import welch
+
+    f, pxx = welch(x[:, 0], fs, nperseg=1 << 14)
+    sel = (f > 100) & (f < 10000)
+    slope = np.polyfit(np.log2(f[sel]), 10 * np.log10(pxx[sel]), 1)[0]
+    assert slope == pytest.approx(slope_db_per_octave, abs=0.3)
+    # Stationary from the start: no start-up transient of the filters
+    q = len(x) // 8
+    first, rest = np.std(x[:q, 0]), np.std(x[q:, 0])
+    assert first == pytest.approx(rest, rel=0.15 if name != "red_noise" else 0.3)
+    # Reproducible
+    np.testing.assert_array_equal(x, gen(20.0, fs, -30.0, 2, rng=1).time_data)
+
+
+def test_coloured_noise_fade_and_clipping_warning():
+    n = dsp.generators.pink_noise(
+        1.0, 48000, -20.0, fade=dsp.FadeType.Linear, fade_length_seconds=0.1, rng=3
+    )
+    assert abs(n.time_data[0, 0]) < 1e-12 and abs(n.time_data[-1, 0]) < 0.05
+    with pytest.warns(UserWarning, match="full scale"):
+        dsp.generators.white_noise(1.0, 48000, rms_dbfs=0.0, rng=2)
+
+
+def test_raised_cosine_fade():
+    """Half Hann window: 0 → 1 with zero slope at both ends, mirrored at the
+    end, exactly 0.5 halfway."""
+    fs = 1000
+    s = dsp.Signal(None, np.ones(1000), fs)
+    f = s.fade(dsp.FadeType.RaisedCosine, 0.101).time_data[:, 0]
+    n = 101
+    np.testing.assert_allclose(f[:n], 0.5 - 0.5 * np.cos(np.pi * np.linspace(0, 1, n)))
+    np.testing.assert_allclose(f[-n:], f[:n][::-1])
+    assert f[0] == 0.0 and f[n // 2] == pytest.approx(0.5) and np.all(f[n:-n] == 1.0)
+    assert abs(f[1] - f[0]) < abs(f[n // 2 + 1] - f[n // 2]) / 50  # flat start
+    # also available to the generators
+    c = dsp.generators.chirp(
+        fs * 48,
+        dsp.generators.ChirpType.Logarithmic,
+        (20, 2000),
+        1.0,
+        fade=dsp.FadeType.RaisedCosine,
+    )
+    assert c.time_data[0, 0] == 0.0
+
+
+def test_synchronized_chirp_has_harmonics_as_shifted_copies():
+    """Novak et al. (2015): x(t + L ln(m)) is the m-th harmonic of x(t), i.e.
+    sin(m * phase(t)). This only holds if f1 * L is an integer."""
+    fs_hz, f1, f2 = 48000, 50.0, 5000.0
+    chirp, duration = dsp.generators.sync_log_chirp(
+        fs_hz, (f1, f2), 1.0, fade=dsp.FadeType.NoFade
+    )
+    rate = duration / np.log(f2 / f1)
+    assert rate * f1 == pytest.approx(round(rate * f1), abs=1e-9)
+
+    td = chirp.time_data[:, 0]
+    td = td / np.max(np.abs(td))
+    n = np.arange(int(0.4 * fs_hz))
+    phase = 2 * np.pi * f1 * rate * (np.exp(n / fs_hz / rate) - 1.0)
+    np.testing.assert_allclose(td[n], np.sin(phase), atol=1e-4)
+    for m in (2, 3):
+        shifted = np.interp(
+            n / fs_hz + rate * np.log(m), np.arange(len(td)) / fs_hz, td
+        )
+        # Linear interpolation: error up to (2 pi f / fs)**2 / 8
+        f_max = m * f1 * np.exp(0.4 / rate)
+        tolerance = (2 * np.pi * f_max / fs_hz) ** 2 / 8 + 1e-4
+        np.testing.assert_allclose(shifted, np.sin(m * phase), atol=tolerance)

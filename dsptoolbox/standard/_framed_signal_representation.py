@@ -101,6 +101,14 @@ def _reconstruct_framed_signal(
     td : NDArray[np.float64]
         Reconstructed signal with shape (time samples, channels).
 
+    Notes
+    -----
+    - Without a window, the frames are added as they are, without
+      normalization. This gives the original signal only if the frames do not
+      overlap, or if they already contain a window whose overlapping parts add
+      up to 1. Frames of the plain signal, for example, that overlap by 50 %
+      give twice the signal.
+
     """
     assert td_framed.ndim == 3, "Framed signal must contain exactly three dimensions"
     if window is not None:
@@ -112,7 +120,7 @@ def _reconstruct_framed_signal(
                 "Window length does not match signal length"
             )
         assert isinstance(window, np.ndarray)
-        td_framed *= window[:, np.newaxis, np.newaxis]
+        td_framed = td_framed * window[:, np.newaxis, np.newaxis]
 
     total_length = int(
         step_size * td_framed.shape[1]

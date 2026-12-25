@@ -202,14 +202,20 @@ class TestBeamformingModule:
         # collapsed to 0: it was built from a 5x5x5 3D grid, so every one
         # of the 25 unique (x, y) locations is physically duplicated 5
         # times once z is flattened away. Duplicate mic positions record
-        # numerically identical signals, which makes the CSM exactly
-        # rank-deficient regardless of snapshot count. This is exactly what
-        # the diagonal loading regularizes, so the default run succeeds
-        # while the unregularized one does not.
+        # numerically identical signals, which makes the CSM rank-deficient
+        # regardless of snapshot count. This is exactly what the diagonal
+        # loading regularizes.
         bf = dsp.beamforming.BeamformerMVDR(s, ma, g, st)
-        bf.get_beamformer_map(2000, 0)
+        assert np.all(np.isfinite(bf.get_beamformer_map(2000, 0)))
+        # Without it, rounding decides whether the inversion of that matrix
+        # fails. A silent microphone makes it exactly singular.
+        silent = s.copy()
+        time_data = silent.time_data.copy()
+        time_data[:, 0] = 0.0
+        silent.time_data = time_data
+        bf_silent = dsp.beamforming.BeamformerMVDR(silent, ma, g, st)
         with pytest.raises(np.linalg.LinAlgError):
-            bf.get_beamformer_map(2000, 0, diagonal_loading_db=None)
+            bf_silent.get_beamformer_map(2000, 0, diagonal_loading_db=None)
 
         bf = dsp.beamforming.BeamformerCleanSC(s, ma, g, st)
         bf.get_beamformer_map(
@@ -504,3 +510,95 @@ class TestBeamformingModule:
             0.5,
             ax=shared,
         )
+
+
+class TestSteeringVectorsAndMaps:
+    """Free-field monopole, with the transfer function
+    `a = (r0/r) * exp(-j k (r - r0))` from the center to each microphone."""
+
+    fs_hz = 8000
+    rng = np.random.default_rng(0)
+    mics = dsp.beamforming.MicArray(
+        {
+            "x": rng.uniform(-0.5, 0.5, 16),
+            "y": rng.uniform(-0.5, 0.5, 16),
+            "z": np.zeros(16),
+        }
+    )
+    line = np.arange(-0.4, 0.41, 0.1)
+    grid = dsp.beamforming.Regular2DGrid(
+        line,
+        line,
+        [dsp.beamforming.SpatialDimension.X, dsp.beamforming.SpatialDimension.Y],
+        value3=0.6,
+    )
+    source_index = 24
+
+    def _transfer(self, k):
+        source = self.grid.coordinates[self.source_index]
+        r = np.linalg.norm(self.mics.coordinates - source, axis=1)
+        r0 = np.linalg.norm(self.mics.array_center_coordinates - source)
+        return r0 / r * np.exp(-1j * k * (r - r0))
+
+    @pytest.mark.parametrize(
+        "formulation",
+        [
+            dsp.beamforming.SteeringVectorType.Inverse,
+            dsp.beamforming.SteeringVectorType.TruePower,
+        ],
+    )
+    def test_true_level_formulations_have_unity_gain_at_the_source(self, formulation):
+        """h^H a = 1 (Sarradj 2012, formulations II and III)."""
+        k = np.array([10.0, 35.0])
+        h = dsp.beamforming.SteeringVector(formulation).get_vector(
+            k, self.grid, self.mics
+        )
+        assert h.shape == (2, 16, self.grid.number_of_points)
+        for n in range(2):
+            output = np.vdot(h[n, :, self.source_index], self._transfer(k[n]))
+            assert output == pytest.approx(1.0)
+
+    def test_true_location_formulation_has_its_maximum_at_the_source(self):
+        """All vectors have the same norm (1/N), so that the output is largest
+        where the vector is parallel to the transfer function (Cauchy-Schwarz;
+        formulation IV)."""
+        k = 35.0
+        h = dsp.beamforming.SteeringVector(
+            dsp.beamforming.SteeringVectorType.TrueLocation
+        ).get_vector(np.array([k]), self.grid, self.mics)[0]
+        np.testing.assert_allclose(np.sum(np.abs(h) ** 2, axis=0), 1 / 16)
+        a = self._transfer(k)
+        output = np.abs(h.conj().T @ a)
+        assert np.argmax(output) == self.source_index
+        assert output[self.source_index] == pytest.approx(np.linalg.norm(a) / 4)
+
+    @pytest.mark.parametrize(
+        "beamformer, arguments",
+        [
+            (dsp.beamforming.BeamformerDASFrequency, {"remove_csm_diagonal": False}),
+            (dsp.beamforming.BeamformerFunctional, {"gamma": 10}),
+            (dsp.beamforming.BeamformerOrthogonal, {"number_eigenvalues": 1}),
+            (dsp.beamforming.BeamformerCleanSC, {"safety_factor": 1.0}),
+        ],
+    )
+    def test_level_and_position_of_a_single_source(self, beamformer, arguments):
+        """With a CSM of rank one, every method has to show the power at the
+        center (here: of a sine with an rms value of 0.1) at the source."""
+        frequency_hz = 2000.0
+        phases = self._transfer(2 * np.pi * frequency_hz / 343.0)
+        t = np.arange(self.fs_hz)[:, None] / self.fs_hz
+        td = np.real(0.1 * np.sqrt(2) * phases * np.exp(2j * np.pi * frequency_hz * t))
+        signal = dsp.Signal(None, td, self.fs_hz).set_spectrum_parameters(
+            window_length_samples=1000, scaling=dsp.SpectrumScaling.PowerSpectrum
+        )
+        power_map = beamformer(
+            signal,
+            self.mics,
+            self.grid,
+            dsp.beamforming.SteeringVector(
+                dsp.beamforming.SteeringVectorType.TruePower
+            ),
+        ).get_beamformer_map(frequency_hz, 0, **arguments)
+        power_map = np.asarray(power_map).flatten()
+        assert np.argmax(power_map) == self.source_index
+        assert power_map[self.source_index] == pytest.approx(0.1**2, rel=1e-3)

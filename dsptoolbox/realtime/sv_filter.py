@@ -3,18 +3,31 @@ State variable filter topology-Preserving (trapezoidal integrators)
 2-Pole multimode filter
 """
 
-from typing import Self
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Self
 
 import numpy as np
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from numpy.typing import NDArray
 
 from ..classes.multibandsignal import MultiBandSignal
 from ..classes.signal import Signal
 from ..generators import dirac
 from ..standard.enums import MagnitudeNormalization, SpectrumMethod
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+_state_variable_filtering_block_rust: Callable | None
+try:
+    from .._rust import (
+        state_variable_filtering_block as _state_variable_filtering_block_rust,
+    )
+except ImportError:
+    _state_variable_filtering_block_rust = None
 
 
 class StateVariableFilter(RealtimeFilter[tuple[float, float, float, float]]):
@@ -130,25 +143,19 @@ class StateVariableFilter(RealtimeFilter[tuple[float, float, float, float]]):
 
         return yl, yh, yb, yl - self.resonance * yb + yh
 
-    def process_block(
-        self, block: NDArray[np.float64], channel: int
-    ) -> NDArray[np.float64]:
-        """Process a block of samples using a specific channel.
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        """Process a block of samples of a channel in place. Nothing is
+        allocated.
 
         Parameters
         ----------
         block : NDArray[np.float64]
-            Block of new samples with a single dimension.
+            Block with shape (time samples, 4), whose first column has the new
+            samples. Unlike the other realtime filters, this one is a multimode
+            filter: the columns are replaced by the four outputs of
+            `process_sample`, lowpass, highpass, bandpass and allpass.
         channel : int
             Channel to which the block belongs.
-
-        Returns
-        -------
-        NDArray[np.float64]
-            Filtered block with shape (time sample, band). Unlike the other
-            realtime filters, this one is a multimode filter and delivers the
-            four outputs of `process_sample`: lowpass, highpass, bandpass and
-            allpass, in this order.
 
         Notes
         -----
@@ -161,10 +168,19 @@ class StateVariableFilter(RealtimeFilter[tuple[float, float, float, float]]):
             - Highshelf: unfiltered + K * highpass.
 
         """
-        output = np.zeros((len(block), 4))
+        if _in_place(_state_variable_filtering_block_rust, block):
+            assert _state_variable_filtering_block_rust is not None
+            _state_variable_filtering_block_rust(
+                self.g,
+                self.resonance,
+                self.intermediate_value,
+                block,
+                self.state,
+                channel,
+            )
+            return
         for index in range(len(block)):
-            output[index, :] = self.process_sample(block[index], channel)
-        return output
+            block[index, :] = self.process_sample(block[index, 0], channel)
 
     def __process_vector(self, input: NDArray[np.float64]) -> NDArray[np.float64]:
         """Process a whole multichannel array. The outputs are a 3d-array with

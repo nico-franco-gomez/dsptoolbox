@@ -789,10 +789,22 @@ class FrequencySpacing(Enum):
 
 # ====== Other
 class FadeType(Enum):
+    """Shapes of fades:
+
+    - Linear: straight line in amplitude.
+    - Exponential: straight line in dB (from -100 dB).
+    - Logarithmic: logarithmic curve in amplitude (fast rise, slow end).
+    - RaisedCosine: half of a Hann window, `0.5 - 0.5·cos(π·x)` for x from 0
+      to 1 (zero slope at both ends).
+    - NoFade.
+
+    """
+
     Linear = auto()
     Exponential = auto()
     Logarithmic = auto()
     NoFade = auto()
+    RaisedCosine = auto()
 
 
 class SpectrumAverageMethod(Enum):
@@ -888,7 +900,7 @@ class ParametrizedIrLatencyRemoval:
             Delay in samples with length `number_of_channels`.
 
         """
-        delays = np.asarray(self.delay_samples, dtype=np.float64)
+        delays: NDArray[np.float64] = np.asarray(self.delay_samples, dtype=np.float64)
         if len(delays) == 1:
             return np.repeat(delays, number_of_channels)
         if len(delays) != number_of_channels:

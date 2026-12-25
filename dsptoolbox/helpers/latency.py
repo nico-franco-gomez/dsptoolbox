@@ -3,13 +3,13 @@ from warnings import warn
 import numpy as np
 from numpy.typing import NDArray
 from scipy.signal import correlate, hilbert
-from scipy.stats import pearsonr
 
 from ..standard.enums import (
     IrLatencyRemoval,
     IrLatencyRemovalType,
     ParametrizedIrLatencyRemoval,
 )
+from .other import _pearson_r
 from .spectrum_utilities import _wrap_phase
 
 
@@ -144,13 +144,11 @@ def _fractional_latency(
 
     """
     if td2 is None:
-        td2_ = td1[:, 0][..., None]
-        td1_ = np.atleast_2d(td1[:, 1:])
-        xcor = correlate(td2_, td1_)
-    else:
-        xcor = np.zeros((td1.shape[0] + td2.shape[0] - 1, td2.shape[1]))
-        for i in range(td2.shape[1]):
-            xcor[:, i] = correlate(td2[:, i], td1[:, i])
+        td2 = np.broadcast_to(td1[:, :1], (td1.shape[0], td1.shape[1] - 1))
+        td1 = td1[:, 1:]
+    xcor = np.zeros((td1.shape[0] + td2.shape[0] - 1, td2.shape[1]))
+    for i in range(td2.shape[1]):
+        xcor[:, i] = correlate(td2[:, i], td1[:, i])
     inds = _get_fractional_impulse_peak_index(xcor, polynomial_points)
     return td1.shape[0] - inds - 1
 
@@ -329,5 +327,5 @@ def _get_correlation_of_latencies(
 
         delayed = delayed[:length_to_check]
         undelayed = undelayed[:length_to_check]
-        correlations[ch] = pearsonr(delayed, undelayed)[0]
+        correlations[ch] = _pearson_r(delayed, undelayed)
     return correlations

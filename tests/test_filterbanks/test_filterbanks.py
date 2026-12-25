@@ -7,6 +7,7 @@ etc.).
 import os
 import pickle
 import tempfile
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -533,10 +534,106 @@ class TestFilterbanksModule:
             dsp.filterbanks.ArmaMethod.SteiglitzMcBride,
             dsp.filterbanks.ArmaMethod.Prony,
             dsp.filterbanks.ArmaMethod.Burg,
+            dsp.filterbanks.ArmaMethod.MatrixPencil,
+            dsp.filterbanks.ArmaMethod.LSCF,
         ]:
             dsp.filterbanks.arma(rir, 10, 0, method=m)
             dsp.filterbanks.arma(rir, 10, 1, method=m)
             dsp.filterbanks.arma(rir, 10, 11, method=m)
+
+    def test_arma_prony_needs_little_memory(self):
+        """Not the square of the length."""
+        x = np.zeros(20_000)
+        x[0] = 1.0
+        ir = dsp.ImpulseResponse(None, sig.lfilter([1.0], [1.0, -0.9], x), 48_000)
+        tracemalloc.start()
+        try:
+            dsp.filterbanks.arma(ir, 4, 2, method=dsp.filterbanks.ArmaMethod.Prony)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 50 * ir.time_data.nbytes
+
+    def test_arma_reflects_unstable_poles_and_keeps_magnitude(self):
+        """Prony recovers the exact (unstable) poles of a growing response. They
+        are reflected inside the unit circle with a gain correction, so that the
+        magnitude response is kept."""
+        fs = 8_000
+        p_true = np.array([1.002 * np.exp(0.2j), 1.002 * np.exp(-0.2j), 0.6])
+        b = np.array([1.0, 0.3])
+        a = np.real(np.poly(p_true))
+        x = np.zeros(300)
+        x[0] = 1.0
+        ir = dsp.ImpulseResponse(
+            None, sig.lfilter(b, a, x)[:, None], fs, constrain_amplitude=False
+        )
+        filt = dsp.filterbanks.arma(ir, 3, 1, method=dsp.filterbanks.ArmaMethod.Prony)
+        assert hasattr(filt, "sos")
+        _, p, _ = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        expected = np.where(np.abs(p_true) > 1, 1 / np.conj(p_true), p_true)
+        np.testing.assert_allclose(np.sort_complex(p), np.sort_complex(expected))
+        freqs = np.linspace(20.0, fs / 2 * 0.95, 200)
+        np.testing.assert_allclose(
+            np.abs(filt.get_transfer_function(freqs)),
+            np.abs(sig.freqz(b, a, freqs, fs=fs)[1]),
+            rtol=1e-6,
+        )
+
+    @pytest.mark.parametrize(
+        "method",
+        [dsp.filterbanks.ArmaMethod.MatrixPencil, dsp.filterbanks.ArmaMethod.LSCF],
+    )
+    @pytest.mark.parametrize("order_a,order_b", [(10, 0), (10, 4), (11, 10), (10, 14)])
+    def test_arma_pole_methods_build_stable_zpk_filters(self, method, order_a, order_b):
+        rir = dsp.ImpulseResponse(
+            os.path.join(
+                os.path.dirname(__file__), "..", "..", "example_data", "rir.wav"
+            )
+        )
+        filt = dsp.filterbanks.arma(rir, order_a, order_b, method=method)
+        assert hasattr(filt, "sos") and not hasattr(filt, "ba")
+        _, p, _ = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        assert np.all(np.abs(p) < 1)
+
+    def test_arma_matrix_pencil_with_clustered_low_frequency_poles(self):
+        """Ten lightly damped modes between 40 and 190 Hz at 8 kHz: their poles
+        are clustered close to z = 1, where polynomial coefficients are too
+        badly conditioned. The matrix pencil filter (poles, zeros and gain)
+        reproduces the IR closely."""
+        fs = 8_000
+        t = np.arange(fs) / fs
+        rng = np.random.default_rng(0)
+        f0 = np.sort(rng.uniform(40, 190, 10))
+        sigma = rng.uniform(4, 12, 10)
+        td = sum(
+            np.exp(-s * t) * np.cos(2 * np.pi * f * t + rng.uniform(0, 6))
+            for f, s in zip(f0, sigma, strict=True)
+        )
+        ir = dsp.ImpulseResponse(None, td[:, None], fs, constrain_amplitude=False)
+        filt = dsp.filterbanks.arma(
+            ir, 20, 19, method=dsp.filterbanks.ArmaMethod.MatrixPencil
+        )
+        _, p, _ = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        p_true = np.exp((-sigma + 2j * np.pi * f0) / fs)
+        assert np.max(np.min(np.abs(p_true[:, None] - p[None, :]), axis=1)) < 1e-9
+        y = filt.get_ir(length_samples=fs).time_data[:, 0]
+        assert np.linalg.norm(y - td) / np.linalg.norm(td) < 0.02
+
+    def test_arma_lscf_with_poles_spread_over_the_band(self):
+        fs = 1_000
+        t = np.arange(fs) / fs
+        rng = np.random.default_rng(2)
+        f0 = np.array([45.0, 120.0, 210.0, 330.0, 420.0])
+        sigma = rng.uniform(4, 12, len(f0))
+        td = sum(
+            np.exp(-s * t) * np.cos(2 * np.pi * f * t + rng.uniform(0, 6))
+            for f, s in zip(f0, sigma, strict=True)
+        )
+        ir = dsp.ImpulseResponse(None, td[:, None], fs, constrain_amplitude=False)
+        filt = dsp.filterbanks.arma(ir, 20, 19, method=dsp.filterbanks.ArmaMethod.LSCF)
+        _, p, _ = filt.get_coefficients(dsp.FilterCoefficientsType.Zpk)
+        p_true = np.exp((-sigma + 2j * np.pi * f0) / fs)
+        assert np.max(np.min(np.abs(p_true[:, None] - p[None, :]), axis=1)) < 1e-4
 
     def test_arma_recovers_spectrum_of_a_simple_resonator(self):
         """Easy case for the default `ArmaMethod.YuleWalker`: a two-pole,
@@ -672,3 +769,189 @@ class TestFilterbanksModule:
                 zero_phase=True,
                 downsample=True,
             )
+
+
+class TestCrossoversAndEqualizers:
+    fs_hz = 48000
+
+    @pytest.mark.parametrize("order", [2, 4, 8])
+    def test_linkwitz_riley_is_6_db_down_and_in_phase_at_the_crossover(self, order):
+        """What defines a Linkwitz-Riley crossover: both bands have half the
+        amplitude at the crossover frequency, and add up coherently."""
+        frequency_hz = 1500.0  # on a bin
+        n = 2**12
+        fb = dsp.filterbanks.linkwitz_riley_crossovers(
+            [frequency_hz], order, self.fs_hz
+        )
+        x = np.zeros(n)
+        x[0] = 1.0
+        bands = fb.filter_signal(
+            dsp.Signal(None, x, self.fs_hz), dsp.FilterBankMode.Parallel
+        )
+        h = np.fft.rfft([b.time_data[:, 0] for b in bands.bands], axis=1)
+        low, high = h[:, int(frequency_hz * n / self.fs_hz)]
+        assert abs(low) == pytest.approx(0.5, abs=1e-6)
+        assert low == pytest.approx(high, abs=1e-6)
+        np.testing.assert_allclose(np.abs(np.sum(h, axis=0)), 1.0, atol=1e-6)
+
+    def test_linkwitz_riley_zero_phase_bands_add_up_to_the_input(self):
+        n = 2**12
+        x = np.zeros((n, 2))
+        x[n // 2] = [0.5, -0.25]
+        fb = dsp.filterbanks.linkwitz_riley_crossovers([1000, 4000], 4, self.fs_hz)
+        bands = fb.filter_signal(
+            dsp.Signal(None, x, self.fs_hz),
+            dsp.FilterBankMode.Parallel,
+            zero_phase=True,
+        )
+        assert bands.number_of_bands == 3
+        np.testing.assert_allclose(bands.collapse().time_data, x, atol=1e-6)
+
+    def test_linkwitz_riley_state_is_carried_between_blocks(self):
+        """Blocks of different lengths give the same as the whole signal, for
+        each channel and band."""
+        x = np.random.default_rng(0).normal(0, 0.1, (500, 2))
+        fb = dsp.filterbanks.linkwitz_riley_crossovers([500, 2000, 6000], 4, self.fs_hz)
+
+        def filter_block(block):
+            bands = fb.filter_signal(
+                dsp.Signal(None, block, self.fs_hz),
+                dsp.FilterBankMode.Parallel,
+                activate_zi=True,
+            )
+            return np.stack([b.time_data for b in bands.bands])
+
+        fb.initialize_zi(2)
+        whole = filter_block(x)
+        fb.initialize_zi(2)
+        blocks = [filter_block(b) for b in np.split(x, [123, 300])]
+        np.testing.assert_allclose(np.concatenate(blocks, axis=1), whole, atol=1e-13)
+
+    def test_c_weighting_matches_iec_61672_reference_values(self):
+        """Same table as for the A-weighting (rounded to 0.1 dB). The high
+        sampling rate keeps the warping of the bilinear transform small."""
+        table = {31.5: -3.0, 63: -0.8, 125: -0.2, 1000: 0.0, 4000: -0.8, 8000: -3.0}
+        filt = dsp.filterbanks.weighting_filter(
+            a_weighting=False, sampling_rate_hz=4 * self.fs_hz
+        )
+        h = filt.get_transfer_function(np.array(list(table), dtype=float))
+        np.testing.assert_allclose(
+            20 * np.log10(np.abs(h.squeeze())), list(table.values()), atol=0.1
+        )
+
+    def test_octave_bands_have_their_edges_at_minus_3_db(self):
+        """The bands are Butterworth filters between the cutoff frequencies of
+        the fraction, so they cross there, and are 0 dB at the center."""
+        fb, center, (lower, upper) = dsp.filterbanks.fractional_octave_bands(
+            (125, 4000), octave_fraction=3, sampling_rate_hz=self.fs_hz
+        )
+        np.testing.assert_allclose(upper / lower, 2 ** (1 / 3), rtol=3e-3)
+        for n in range(fb.number_of_filters):
+            f = np.array([lower[n], np.sqrt(lower[n] * upper[n]), upper[n]])
+            h = np.abs(fb.filters[n].get_transfer_function(f).squeeze())
+            np.testing.assert_allclose(h, [0.5**0.5, 1.0, 0.5**0.5], rtol=2e-3)
+
+    def test_matched_biquad_gains(self):
+        """The matched peaking filter has unity gain at DC and its maximum, with
+        the exact gain, at its frequency. Its purpose is to follow the analogue
+        filter up to Nyquist, where the bilinear transform always gives 0 dB."""
+        frequency_hz, gain_db, q = 10e3, 12.0, 1.0
+        filt = dsp.filterbanks.matched_biquad(
+            dsp.BiquadEqType.Peaking, frequency_hz, gain_db, q, self.fs_hz
+        )
+        f = np.arange(0.0, self.fs_hz / 2 + 1, 50.0)
+        h = np.abs(filt.get_transfer_function(f).squeeze())
+        s, a = 1j * f / frequency_hz, 10 ** (gain_db / 40)
+        analog = np.abs((s**2 + s * a / q + 1) / (s**2 + s / a / q + 1))
+        assert h[0] == pytest.approx(1.0)
+        assert f[np.argmax(h)] == frequency_hz
+        assert np.max(h) == pytest.approx(10 ** (gain_db / 20))
+        assert abs(h[-1] - analog[-1]) < 0.3 * abs(1.0 - analog[-1])
+
+    @pytest.mark.parametrize("order", [30, 64])
+    def test_complementary_fir_adds_up_to_a_delay(self, order):
+        """A type I linear-phase filter and its complement: delta[n - order/2]"""
+        fir = dsp.Filter.fir_filter(
+            order, 5000.0, dsp.FilterPassType.Lowpass, self.fs_hz
+        )
+        complement = dsp.filterbanks.complementary_fir_filter(fir)
+        expected = np.zeros(order + 1)
+        expected[order // 2] = 1.0
+        np.testing.assert_allclose(fir.ba[0] + complement.ba[0], expected, atol=1e-15)
+
+    @pytest.mark.parametrize("order", [1, 2, 3, 4, 8])
+    def test_linkwitz_riley_zero_phase_response(self, order):
+        """The magnitudes of the crossover, without phase: they add up to 1."""
+        n, frequency_hz = 2**13, 1500.0
+        x = np.zeros(n)
+        x[n // 2] = 1.0
+        fb = dsp.filterbanks.linkwitz_riley_crossovers(
+            [frequency_hz], order, self.fs_hz
+        )
+        bands = fb.filter_signal(
+            dsp.Signal(None, x, self.fs_hz),
+            dsp.FilterBankMode.Parallel,
+            zero_phase=True,
+        )
+        low, high = np.fft.rfft(
+            [np.roll(b.time_data[:, 0], n // 2) for b in bands.bands], axis=1
+        )
+        np.testing.assert_allclose(low + high, 1.0, atol=1e-6)
+        # Bilinear transform with the crossover at its exact frequency
+        f = np.fft.rfftfreq(n, 1 / self.fs_hz)[1:-1]
+        ratio = np.tan(np.pi * f / self.fs_hz) / np.tan(
+            np.pi * frequency_hz / self.fs_hz
+        )
+        exponent = order if order % 2 == 0 else 2 * order
+        np.testing.assert_allclose(low[1:-1], 1 / (1 + ratio**exponent), atol=1e-6)
+
+    def test_linkwitz_riley_state_starts_at_rest(self):
+        x = np.random.default_rng(0).normal(0, 0.1, (500, 2))
+        fb = dsp.filterbanks.linkwitz_riley_crossovers([500, 4000], 4, self.fs_hz)
+        s = dsp.Signal(None, x, self.fs_hz)
+        expected = fb.filter_signal(s, dsp.FilterBankMode.Parallel)
+        result = fb.filter_signal(s, dsp.FilterBankMode.Parallel, activate_zi=True)
+        for a, b in zip(result.bands, expected.bands, strict=True):
+            np.testing.assert_allclose(a.time_data, b.time_data, atol=1e-13)
+
+    @pytest.mark.parametrize("fir", [True, False])
+    def test_qmf_blocks_with_downsampling(self, fir):
+        lowpass = dsp.FilterPassType.Lowpass
+        args = (self.fs_hz // 4, lowpass, self.fs_hz)
+        fb = dsp.filterbanks.qmf_crossover(
+            dsp.Filter.fir_filter(31, *args) if fir else dsp.Filter.iir_filter(4, *args)
+        )
+        x = np.random.default_rng(0).normal(0, 0.1, (400, 2))
+        blocks = [
+            fb.filter_signal(
+                dsp.Signal(None, block, self.fs_hz),
+                dsp.FilterBankMode.Parallel,
+                activate_zi=True,
+                downsample=True,
+            )
+            for block in np.split(x, [100, 250])
+        ]
+        for n, filt in enumerate(fb.filters):
+            b, a = filt.get_coefficients(dsp.FilterCoefficientsType.Ba)
+            np.testing.assert_allclose(
+                np.concatenate([block.bands[n].time_data for block in blocks]),
+                sig.lfilter(b, a, x, axis=0)[::2],
+                atol=1e-11,
+            )
+
+    @pytest.mark.parametrize("fs_hz", [44100, 48000])
+    def test_gammatone_reconstruction(self, fs_hz):
+        """The sum of the bands is the input after 4 ms, with a flat response
+        where 4 ms are enough for the envelopes to rise (Hohmann 2002)."""
+        fb = dsp.filterbanks.auditory_filters_gammatone((100, 10000), 1, fs_hz)
+        n = 2**14
+        x = np.zeros((n, 2))
+        x[100] = [1.0, 0.5]
+        y = fb.reconstruct(
+            fb.filter_signal(dsp.Signal(None, x, fs_hz), dsp.FilterBankMode.Parallel)
+        ).time_data
+        assert np.argmax(np.abs(y[:, 0])) == 100 + round(0.004 * fs_hz)
+        np.testing.assert_allclose(y[:, 1], 0.5 * y[:, 0], atol=1e-12)
+        f = np.fft.rfftfreq(n, 1 / fs_hz)
+        level = 20 * np.log10(np.abs(np.fft.rfft(y[:, 0])))
+        assert np.max(np.abs(level[(f > 1000) & (f < 8000)])) < 1.0

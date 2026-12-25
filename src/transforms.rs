@@ -1,6 +1,6 @@
-use ndarray::{Array1, Array2, Array3};
+use ndarray::{Array1, Array2};
 use num_complex::Complex64;
-use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray3};
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 
@@ -8,7 +8,7 @@ pub fn add_functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(morlet_wavelet, module)?)?;
     module.add_function(wrap_pyfunction!(laguerre, module)?)?;
     module.add_function(wrap_pyfunction!(warp_time_series, module)?)?;
-    module.add_function(wrap_pyfunction!(squeeze_scalogram, module)?)?;
+    module.add_function(wrap_pyfunction!(squeeze_scale, module)?)?;
     Ok(())
 }
 
@@ -222,84 +222,60 @@ fn warp_time_series<'py>(
     Ok(PyArray2::from_owned_array(py, warped_time_data))
 }
 
+/// Add one scale of the CWT to a synchrosqueezed scalogram, in place: at every
+/// time sample, its value goes to the frequency at which its phase turns.
 #[pyfunction]
-fn squeeze_scalogram<'py>(
-    py: Python<'py>,
-    scalogram: PyReadonlyArray3<'py, Complex64>,
-    freqs: PyReadonlyArray1<'py, f64>,
-    fs: f64,
-    delta_w: f64,
-    apply_frequency_normalization: bool,
-    gradient: PyReadonlyArray3<'py, Complex64>,
-) -> PyResult<Bound<'py, PyArray3<Complex64>>> {
-    let scalogram = scalogram.as_array();
-    let gradient = gradient.as_array();
-    let freqs = freqs.as_array();
-    let (n_frequencies, n_times, n_channels) = scalogram.dim();
+fn squeeze_scale(
+    mut sync: PyReadwriteArray3<'_, Complex64>,
+    scale: PyReadonlyArray2<'_, Complex64>,
+    edges: PyReadonlyArray1<'_, f64>,
+    delay: f64,
+    weight: f64,
+) -> PyResult<()> {
+    let mut sync = sync.as_array_mut();
+    let scale = scale.as_array();
+    let edges = edges.as_array().to_vec();
+    let (n_times, n_channels) = scale.dim();
+    let (n_frequencies, sync_times, sync_channels) = sync.dim();
 
-    if gradient.dim() != scalogram.dim() {
+    if (sync_times, sync_channels) != (n_times, n_channels) {
         return Err(PyValueError::new_err(
-            "gradient shape must match scalogram shape",
+            "scale must match the time samples and channels of the scalogram",
         ));
     }
-    if freqs.len() != n_frequencies {
+    if n_frequencies == 0 || edges.len() != n_frequencies + 1 {
         return Err(PyValueError::new_err(
-            "frequency vector length must match scalogram frequency dimension",
+            "there must be one more edge than frequencies in the scalogram",
         ));
     }
-    if n_times == 0 {
+    if n_times < 2 {
         return Err(PyValueError::new_err(
-            "scalogram must contain at least one time sample",
+            "scale must contain at least two time samples",
         ));
     }
 
-    let mut sync = Array3::<Complex64>::zeros((n_frequencies, n_times, n_channels));
-    let normalizations: Vec<f64> = if apply_frequency_normalization {
-        freqs
-            .iter()
-            .map(|frequency| (frequency / fs).powf(1.5))
-            .collect()
-    } else {
-        Vec::new()
-    };
-
+    let (lowest, highest) = (edges[0], edges[n_frequencies]);
+    let zero = Complex64::new(0.0, 0.0);
     for channel in 0..n_channels {
+        // Phase step from the previous sample to the current one
+        let mut before = zero;
         for time in 0..n_times {
-            for source_frequency in 0..n_frequencies {
-                let value = scalogram[(source_frequency, time, channel)];
-                if value.norm_sqr() <= 1e-40 {
-                    continue;
-                }
-
-                let phase_frequency = (gradient[(source_frequency, time, channel)] / value)
-                    .im
-                    .abs()
-                    * fs
-                    / (2.0 * std::f64::consts::PI);
-
-                let mut target_frequency = 0;
-                let mut minimum_difference = (freqs[0] - phase_frequency).abs();
-                for target in 1..n_frequencies {
-                    let difference = (freqs[target] - phase_frequency).abs();
-                    if difference < minimum_difference {
-                        minimum_difference = difference;
-                        target_frequency = target;
-                    }
-                }
-
-                if minimum_difference > delta_w * freqs[source_frequency] {
-                    continue;
-                }
-
-                let contribution = if apply_frequency_normalization {
-                    value * normalizations[source_frequency]
-                } else {
-                    value
-                };
-                sync[(target_frequency, time, channel)] += contribution;
+            let value = scale[(time, channel)];
+            let after = if time + 1 < n_times {
+                scale[(time + 1, channel)] * value.conj()
+            } else {
+                zero
+            };
+            // Mean direction of the steps before and after this sample
+            let phase = (before + after).arg();
+            before = after;
+            if value.norm_sqr() <= 1e-40 || !(phase >= lowest && phase < highest) {
+                continue;
             }
+            let target = edges.partition_point(|edge| *edge <= phase) - 1;
+            sync[(target, time, channel)] += value * Complex64::from_polar(weight, -phase * delay);
         }
     }
 
-    Ok(PyArray3::from_owned_array(py, sync))
+    Ok(())
 }

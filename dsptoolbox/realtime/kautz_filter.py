@@ -10,13 +10,21 @@ from ..classes.impulse_response import ImpulseResponse
 from ..classes.signal import Signal
 from ..generators import dirac
 from .iir_filter_realtime import IIRFilter
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _kautz_filtering_sample_rust: Callable | None
 try:
     from .._rust import kautz_filtering_sample as _kautz_filtering_sample_rust
 except ImportError:
     _kautz_filtering_sample_rust = None
+
+_kautz_filtering_block_rust: Callable | None
+try:
+    from .._rust import (
+        kautz_filtering_block as _kautz_filtering_block_rust,
+    )
+except ImportError:
+    _kautz_filtering_block_rust = None
 
 
 class KautzFilter(RealtimeFilter[float]):
@@ -274,6 +282,29 @@ class KautzFilter(RealtimeFilter[float]):
                 x, channel
             )
         return y
+
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        if (
+            not _in_place(_kautz_filtering_block_rust, block)
+            or getattr(self.coefficients_real_poles, "dtype", None) != np.float64
+            or getattr(self.coefficients_complex_poles, "dtype", None) != np.float64
+        ):
+            super().process_block(block, channel)
+            return
+        assert _kautz_filtering_block_rust is not None
+        _kautz_filtering_block_rust(
+            self.poles_real,
+            self.coefficients_real_poles,
+            self._rust_complex_q,
+            self._rust_complex_r,
+            self.coefficients_complex_poles,
+            block,
+            self._rust_real_state,
+            self._rust_real_advance_state,
+            self._rust_complex_state,
+            self._rust_complex_advance_state,
+            channel,
+        )
 
     def fit_coefficients_to_ir(self, ir: ImpulseResponse) -> Self:
         """Fit Kautz filter coefficients to an impulse response. See references

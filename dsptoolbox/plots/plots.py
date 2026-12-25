@@ -2,16 +2,19 @@
 Includes some basic plotting templates
 """
 
-from collections.abc import Sequence
-from typing import Literal
+from __future__ import annotations
 
-import matplotlib.pyplot as plt
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Literal
+
 import numpy as np
-from matplotlib import colormaps as cm
-from matplotlib.axes import Axes
-from matplotlib.figure import Figure
-from matplotlib.ticker import ScalarFormatter
 from numpy.typing import NDArray
+
+from ._style import _get_pyplot
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 FREQUENCY_TICKS = np.array(
     [2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
@@ -20,7 +23,7 @@ FREQUENCY_TICKS = np.array(
 
 def show() -> None:
     """Show created plots by using this wrapper around matplotlib's show."""
-    plt.show()
+    _get_pyplot().show()
 
 
 def _get_figure_and_axes(
@@ -28,7 +31,9 @@ def _get_figure_and_axes(
 ) -> tuple[Figure, Axes]:
     """Return the figure of the given axes, or create a new pair."""
     if ax is None:
-        return plt.subplots(1, 1, figsize=figsize)
+        return _get_pyplot().subplots(1, 1, figsize=figsize)
+    from matplotlib.figure import Figure
+
     figure = ax.get_figure()
     assert isinstance(figure, Figure), "The axes do not belong to a figure"
     return figure, ax
@@ -81,6 +86,8 @@ def general_plot(
     fig, ax
 
     """
+    from matplotlib.ticker import ScalarFormatter
+
     fig, ax = _get_figure_and_axes(ax)
     if matrix.ndim == 1:
         matrix = matrix[..., None]
@@ -204,6 +211,8 @@ def general_plot_two_axes(
     fig, [ax, ax2]
 
     """
+    from matplotlib.ticker import ScalarFormatter
+
     fig, ax = _get_figure_and_axes(ax)
     ax2 = ax.twinx()
 
@@ -327,6 +336,8 @@ def general_subplots_line(
     fig, ax
 
     """
+    from matplotlib.ticker import ScalarFormatter
+
     if matrix.ndim == 1:
         matrix = matrix[..., None]
     elif matrix.ndim > 2:
@@ -337,11 +348,13 @@ def general_subplots_line(
         assert len(axes) == number_of_channels, (
             f"{len(axes)} axes were passed for {number_of_channels} channels"
         )
+        from matplotlib.figure import Figure
+
         figure = axes[0].get_figure()
         assert isinstance(figure, Figure), "The axes do not belong to a figure"
         fig = figure
     elif column:
-        fig, created_axes = plt.subplots(
+        fig, created_axes = _get_pyplot().subplots(
             number_of_channels,
             1,
             sharex=sharex,
@@ -350,7 +363,7 @@ def general_subplots_line(
         )
         axes = list(np.atleast_1d(np.asarray(created_axes, dtype=object)))
     else:
-        fig, created_axes = plt.subplots(
+        fig, created_axes = _get_pyplot().subplots(
             1,
             number_of_channels,
             sharex=sharex,
@@ -440,6 +453,9 @@ def general_matrix_plot(
     fig, ax
 
     """
+    from matplotlib import colormaps
+    from matplotlib.ticker import ScalarFormatter
+
     assert matrix.ndim == 2, "Only 2D-arrays are supported for this plot type"
     extent = None
     if range_x is not None:
@@ -453,7 +469,7 @@ def general_matrix_plot(
         extent = (range_x[0], range_x[1], range_y[0], range_y[1])
 
     fig, ax = _get_figure_and_axes(ax, figsize=(7, 5))
-    cmap2 = cm.get_cmap(cmap)
+    cmap2 = colormaps.get_cmap(cmap)
     if range_z is not None:
         max_val: float = float(np.max(matrix))
         min_val: float = max_val - range_z

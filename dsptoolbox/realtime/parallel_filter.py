@@ -14,13 +14,21 @@ from ..generators import dirac
 from ..standard.enums import FilterCoefficientsType
 from .fir_filter_realtime import FIRFilter
 from .iir_filter_realtime import IIRFilter
-from .realtime_filter import RealtimeFilter
+from .realtime_filter import RealtimeFilter, _in_place
 
 _parallel_filtering_sample_rust: Callable | None
 try:
     from .._rust import parallel_filtering_sample as _parallel_filtering_sample_rust
 except ImportError:
     _parallel_filtering_sample_rust = None
+
+_parallel_filtering_block_rust: Callable | None
+try:
+    from .._rust import (
+        parallel_filtering_block as _parallel_filtering_block_rust,
+    )
+except ImportError:
+    _parallel_filtering_block_rust = None
 
 
 class ParallelFilter(RealtimeFilter[float]):
@@ -86,7 +94,22 @@ class ParallelFilter(RealtimeFilter[float]):
         self.n_fir = n_fir
         self.sampling_rate_hz = sampling_rate_hz
         self.n_channels = 1
+        self.__sos = self.__denominator_sections()
         self.set_parameters()
+
+    def __denominator_sections(self) -> NDArray[np.float64]:
+        """One section per complex pole (in the given order), followed by the
+        real poles in pairs. The numerators are zero."""
+        complex_poles = self.poles[self.poles.imag != 0]
+        sections = [
+            [0.0, 0.0, 0.0, 1.0, -2 * p.real, abs(p) ** 2] for p in complex_poles
+        ]
+        real_poles = self.poles[self.poles.imag == 0].real
+        if len(real_poles) > 0:
+            real_sos = sig.zpk2sos([], real_poles, 1.0)
+            real_sos[:, :3] = 0.0
+            sections.extend(real_sos.tolist())
+        return np.asarray(sections, dtype=np.float64).reshape(-1, 6)
 
     def set_parameters(
         self,
@@ -129,8 +152,10 @@ class ParallelFilter(RealtimeFilter[float]):
         ----------
         iir_coefficients : NDArray[np.float64]
             Numerator coefficients for each SOS. It must have shape
-            (n_sos, 3). Set the third coefficient to zero when a
-            first-order numerator is needed.
+            (n_sos, 3). The sections follow the complex poles in the order
+            given at instantiation, followed by the real poles in pairs. Set
+            the third coefficient to zero when a first-order numerator is
+            needed.
         fir : NDArray[np.float64]
             FIR coefficients.
 
@@ -175,10 +200,7 @@ class ParallelFilter(RealtimeFilter[float]):
         spectrum_channels = spectrum_channels[1:]
         fs_hz = ir.sampling_rate_hz
 
-        # Get SOS
-        comp_inds = self.poles.imag != 0
-        poles = np.hstack([self.poles, self.poles[comp_inds].conjugate()])
-        self.__sos = sig.zpk2sos([], poles, 1.0)
+        self.__sos = self.__denominator_sections()
         n_sos = self.__sos.shape[0]
 
         # ========== Create model matrix
@@ -186,23 +208,11 @@ class ParallelFilter(RealtimeFilter[float]):
         L = len(freqs)
         M = np.zeros((L, n_parameters), dtype=np.complex128)
 
-        for ind in range(0, n_sos * 3, 3):
-            M[:, ind] = sig.sosfreqz(self.__sos[ind // 3, :][None, :], freqs, fs=fs_hz)[
-                1
-            ]
-
-            # Delayed by one sample
-            sos_delayed = self.__sos[ind // 3, :].copy()
-            sos_delayed[0] = 0.0
-            sos_delayed[1] = 1.0
-            M[:, ind + 1] = sig.sosfreqz(sos_delayed[None, :], freqs, fs=fs_hz)[1]
-
-            # Delayed by two samples
-            sos_delayed = self.__sos[ind // 3, :].copy()
-            sos_delayed[0] = 0.0
-            sos_delayed[1] = 0.0
-            sos_delayed[2] = 1.0
-            M[:, ind + 2] = sig.sosfreqz(sos_delayed[None, :], freqs, fs=fs_hz)[1]
+        # Every section without delay, and delayed by one and by two samples
+        for ind in range(n_sos * 3):
+            section = self.__sos[ind // 3].copy()
+            section[ind % 3] = 1.0
+            M[:, ind] = sig.sosfreqz(section[None, :], freqs, fs=fs_hz)[1]
 
         # Apply IIR delay to SOS sections
         if self.delay_iir_samples > 0:
@@ -238,11 +248,8 @@ class ParallelFilter(RealtimeFilter[float]):
 
         # Put delays in between the fir coefficients
         if self.fir_offset_samples > 1 and self.n_fir > 1:
-            ff = np.zeros(
-                (self.fir_offset_samples) * (len(self.__fir_coefficients) - 1) + 1
-            )
-            ff[:: self.fir_offset_samples + 1] = self.__fir_coefficients[:-1]
-            ff[-1] = self.__fir_coefficients[-1]
+            ff = np.zeros(self.fir_offset_samples * (self.n_fir - 1) + 1)
+            ff[:: self.fir_offset_samples] = self.__fir_coefficients
             self.__fir_coefficients = ff
 
         self.__compute_filter_bank()
@@ -297,10 +304,12 @@ class ParallelFilter(RealtimeFilter[float]):
 
     def _allocate_rust_states(self, n_channels: int) -> None:
         self._rust_iir_state = np.zeros((len(self.iir), 2, n_channels))
-        self._rust_fir_state = np.zeros((max(len(self._rust_fir_b) - 1, 0), n_channels))
+        self._rust_fir_state = np.zeros(
+            (max(len(self._rust_fir_b) - 1, 0), n_channels), order="F"
+        )
         self._rust_fir_index: NDArray[np.int64] = np.zeros(n_channels, dtype=np.int64)
         self._rust_delay_state = np.zeros(
-            (max(len(self._rust_delay_b) - 1, 0), n_channels)
+            (max(len(self._rust_delay_b) - 1, 0), n_channels), order="F"
         )
         self._rust_delay_index: NDArray[np.int64] = np.zeros(n_channels, dtype=np.int64)
 
@@ -403,3 +412,27 @@ class ParallelFilter(RealtimeFilter[float]):
         for f in self.iir:
             y += f.process_sample(x, channel)
         return y
+
+    def process_block(self, block: NDArray[np.float64], channel: int) -> None:
+        if (
+            not _in_place(_parallel_filtering_block_rust, block)
+            or self._rust_iir_b.dtype != np.float64
+            or self._rust_fir_b.dtype != np.float64
+            or self._rust_delay_b.dtype != np.float64
+        ):
+            super().process_block(block, channel)
+            return
+        assert _parallel_filtering_block_rust is not None
+        _parallel_filtering_block_rust(
+            self._rust_iir_b,
+            self._rust_iir_a,
+            self._rust_fir_b,
+            self._rust_delay_b,
+            block,
+            self._rust_iir_state,
+            self._rust_fir_state,
+            self._rust_fir_index,
+            self._rust_delay_state,
+            self._rust_delay_index,
+            channel,
+        )
