@@ -12,6 +12,7 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 ---------------------
 Added
 ~~~~~
+- Support for Python 3.15, with wheels for all platforms
 - Rust implementations of `process_block` for all structures of ``realtime``
 - `FadeType.RaisedCosine`: half of a Hann window (zero slope at both ends)
   for the fades of signals and generators

@@ -48,6 +48,24 @@ Run the checks before building::
     cargo fmt --check
     cargo check
 
+Release With GitHub Actions
+---------------------------
+
+The workflow ``release.yml`` does the whole release. After the version, the
+changelog and the changes are on ``master``, start it with the new tag (or push
+the tag)::
+
+    gh workflow run release.yml --ref master -f tag=vX.Y.Z
+
+It compares the tag with both versions and the changelog, builds and checks the
+wheels for all platforms and the source distribution, and creates the tag and
+the GitHub release. The upload to PyPI then waits for an approval in the
+environment ``pypi``. It uses trusted publishing: the workflow and the
+environment are registered in the settings of the project on PyPI, and no token
+is needed.
+
+The following sections describe the manual way.
+
 Build The Distribution
 ----------------------
 
@@ -66,7 +84,7 @@ are not removed::
     pwsh ./deploy.ps1 -Mode Build -Clean
     pwsh ./deploy.ps1 -Mode Build
 
-The script builds CPython 3.11 through 3.14 wheels and a source distribution.
+The script builds CPython 3.11 through 3.15 wheels and a source distribution.
 It checks that the package version is higher than the version currently on
 PyPI before doing any build work. Once all native-host builds have populated
 ``dist``, upload the complete matrix with::
@@ -103,7 +121,7 @@ architecture used for the build. For example, a macOS ARM64 build for Python
 
     dsptoolbox-0.10.3-cp314-cp314-macosx_11_0_arm64.whl
 
-Because this repository does not use GitHub Actions, repeat the wheel build
+Without GitHub Actions, repeat the wheel build
 manually on each supported platform and architecture. Build once for each
 supported Python version on that machine, using the corresponding interpreter
 with ``--interpreter``. Keep the source distribution from only one build; it is
