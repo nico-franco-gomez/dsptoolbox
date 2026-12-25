@@ -24,7 +24,8 @@ Added
   prototypes. The gain at the corner of a shelf is half of its gain (in dB), and
   `q` scales the quality factor of its sharpest section
 - `transfer_functions.window_frequency_dependent`: `center_samples` sets the
-  position of the window; `cycles` can be a fraction. It is computed with a few
+  position of the window; `cycles` can be a fraction, and the default of
+  `end_window_value_db` is -60 instead of -50. It is computed with a few
   FFTs per octave instead of a sum for each frequency: 14 ms instead of 4 s (0.7 s
   with numba) for 0.5 s at 48 kHz. Numba is no longer used for it. The window
   lengths are not rounded to samples any more, and the value at 0 Hz is the sum

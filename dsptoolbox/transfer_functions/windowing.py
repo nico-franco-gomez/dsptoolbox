@@ -557,7 +557,7 @@ def window_centered_ir(
 def window_frequency_dependent(
     ir: ImpulseResponse,
     cycles: float,
-    end_window_value_db: float = -50.0,
+    end_window_value_db: float = -60.0,
     center_samples: ArrayLike | None = None,
 ) -> Spectrum:
     """A spectrum with frequency-dependent windowing defined by cycles is
@@ -581,7 +581,7 @@ def window_frequency_dependent(
     end_window_value_db : float, optional
         This is the value that the gaussian window should have at its given
         width in dB. It must be below 0 dB. The window is not cut off there.
-        Default: -50.
+        Default: -60.
     center_samples : int, ArrayLike, optional
         Sample at which the window is centered, for all channels or for each
         one, e.g., the one of the time 0. It can lie outside the impulse
@@ -607,7 +607,7 @@ def window_frequency_dependent(
       conversion to a time series, the IR should be padded with zeros on both
       sides beforehand, so that the outermost pulses do not wrap around. Their
       standard deviation is `t * s / (2 * pi * cycles)`, where s is the width
-      of the window in standard deviations (3.4 for -50 dB).
+      of the window in standard deviations (3.7 for -60 dB).
     - Warping the IR is another valid approach, but its frequency resolution
       is not linear.
 
