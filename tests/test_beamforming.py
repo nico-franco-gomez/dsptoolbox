@@ -202,14 +202,20 @@ class TestBeamformingModule:
         # collapsed to 0: it was built from a 5x5x5 3D grid, so every one
         # of the 25 unique (x, y) locations is physically duplicated 5
         # times once z is flattened away. Duplicate mic positions record
-        # numerically identical signals, which makes the CSM exactly
-        # rank-deficient regardless of snapshot count. This is exactly what
-        # the diagonal loading regularizes, so the default run succeeds
-        # while the unregularized one does not.
+        # numerically identical signals, which makes the CSM rank-deficient
+        # regardless of snapshot count. This is exactly what the diagonal
+        # loading regularizes.
         bf = dsp.beamforming.BeamformerMVDR(s, ma, g, st)
-        bf.get_beamformer_map(2000, 0)
+        assert np.all(np.isfinite(bf.get_beamformer_map(2000, 0)))
+        # Without it, rounding decides whether the inversion of that matrix
+        # fails. A silent microphone makes it exactly singular.
+        silent = s.copy()
+        time_data = silent.time_data.copy()
+        time_data[:, 0] = 0.0
+        silent.time_data = time_data
+        bf_silent = dsp.beamforming.BeamformerMVDR(silent, ma, g, st)
         with pytest.raises(np.linalg.LinAlgError):
-            bf.get_beamformer_map(2000, 0, diagonal_loading_db=None)
+            bf_silent.get_beamformer_map(2000, 0, diagonal_loading_db=None)
 
         bf = dsp.beamforming.BeamformerCleanSC(s, ma, g, st)
         bf.get_beamformer_map(
