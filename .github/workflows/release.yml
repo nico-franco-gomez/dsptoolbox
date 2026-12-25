@@ -349,3 +349,32 @@ jobs:
           body_path: release-notes.rst
           files: dist/*
           fail_on_unmatched_files: true
+
+  publish-pypi:
+    name: Upload to PyPI
+    needs: [validate, create-release]
+    runs-on: ubuntu-latest
+    # The environment asks for an approval first: files on PyPI are final.
+    # PyPI trusts this workflow and environment (trusted publishing), so that
+    # no token is needed.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/dsptoolbox/${{ needs.validate.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download wheels
+        uses: actions/download-artifact@v5
+        with:
+          pattern: "wheels-*"
+          path: dist
+          merge-multiple: true
+
+      - name: Download source distribution
+        uses: actions/download-artifact@v5
+        with:
+          name: sdist
+          path: dist
+
+      - name: Upload
+        uses: pypa/gh-action-pypi-publish@release/v1
