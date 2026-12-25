@@ -151,7 +151,9 @@ def itakura_saito(
         1/(f_max - f_min) * integral( P1/P2 - ln(P1/P2) - 1 df ).
 
     It is 0 for identical spectra. Beware that this measure is not
-    symmetric (x, y) != (y, x).
+    symmetric (x, y) != (y, x): peaks of `insig1` over `insig2` count much
+    more than dips. It is suited for comparing a measurement (`insig1`) to a
+    smooth model (`insig2`). Prefer `log_spectral` for general comparisons.
 
     Parameters
     ----------
