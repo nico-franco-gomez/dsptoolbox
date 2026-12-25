@@ -64,7 +64,8 @@ jobs:
 
   tests:
     name: Tests (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    # PortAudio of Ubuntu 26.04 does not start without a PulseAudio server
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
