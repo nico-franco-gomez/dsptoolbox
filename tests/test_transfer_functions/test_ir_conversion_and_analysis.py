@@ -296,3 +296,80 @@ def test_frequency_dependent_window_removes_a_reflection_at_high_frequencies():
     low = (f > 0) & (f < 150)
     exact = np.abs(1 + 0.5 * np.exp(-2j * np.pi * f * 5e-3))
     np.testing.assert_allclose(h[low], exact[low], atol=0.05)
+
+
+class TestFrequencyDependentWindow:
+    fs = 8000
+
+    def _ir(self, length, channels=2):
+        rng = np.random.default_rng(2)
+        td = rng.normal(0, 0.1, (length, channels))
+        td *= np.exp(-np.arange(length) / 0.3 / length)[:, None]
+        for ch in range(channels):
+            td[length // 10 * (ch + 1), ch] = 1.0
+        return dsp.ImpulseResponse(None, td, self.fs)
+
+    @staticmethod
+    def _by_definition(td, centers, f, cycles, level_db):
+        """DFT with an own window for each frequency (cycles per sample): the
+        gaussian has the level after `cycles` periods on each side."""
+        n = np.arange(len(td))[:, None]
+        spectrum = [np.sum(td, axis=0).astype(complex)]
+        for f0 in f[1:]:
+            window = 10 ** (level_db / 20 * ((n - centers) * f0 / cycles) ** 2)
+            spectrum.append(np.sum(td * window * np.exp(-2j * np.pi * f0 * n), axis=0))
+        return np.array(spectrum)
+
+    @pytest.mark.parametrize("length", [400, 401, 997])
+    @pytest.mark.parametrize(
+        "cycles, level_db", [(0.5, -50.0), (3, -60.0), (7.5, -60.0), (40, -20.0)]
+    )
+    @pytest.mark.parametrize("center", [None, 0, (60, 200), (-50, 1200)])
+    def test_against_definition(self, length, cycles, level_db, center):
+        ir = self._ir(length)
+        spectrum = dsp.transfer_functions.window_frequency_dependent(
+            ir, cycles, level_db, center
+        )
+        f = np.arange(length // 2 + 1) / length
+        np.testing.assert_allclose(spectrum.frequency_vector_hz, f * self.fs)
+        centers = [length // 10, length // 10 * 2] if center is None else center
+        expected = self._by_definition(
+            ir.time_data, np.asarray(centers), f, cycles, level_db
+        )
+        np.testing.assert_allclose(spectrum.spectral_data, expected, atol=1e-3)
+
+    def test_long_window_gives_the_plain_spectrum(self):
+        ir = self._ir(500)
+        spectrum = dsp.transfer_functions.window_frequency_dependent(ir, 1e6)
+        np.testing.assert_allclose(
+            spectrum.spectral_data, np.fft.rfft(ir.time_data, axis=0), atol=1e-6
+        )
+
+    def test_width_of_a_pulse_in_the_time_signal(self):
+        """A sample at the distance t becomes a gaussian pulse with a standard
+        deviation of t * s / (2 pi cycles)."""
+        length, center, distance, cycles = 4000, 1000, 600, 4.0
+        td = np.zeros(length)
+        td[center + distance] = 1.0
+        spectrum = dsp.transfer_functions.window_frequency_dependent(
+            dsp.ImpulseResponse(None, td, self.fs), cycles, -60.0, center
+        )
+        pulse = np.fft.irfft(spectrum.spectral_data[:, 0], length)
+        n = np.arange(length) - center - distance
+        deviation = distance * (2 * np.log(1e3)) ** 0.5 / (2 * np.pi * cycles)
+        expected = np.exp(-0.5 * (n / deviation) ** 2) / deviation / (2 * np.pi) ** 0.5
+        np.testing.assert_allclose(pulse, expected, atol=1e-3 * np.max(expected))
+
+    def test_single_sample(self):
+        spectrum = dsp.transfer_functions.window_frequency_dependent(
+            dsp.ImpulseResponse(None, np.array([0.5]), self.fs), 5
+        )
+        np.testing.assert_array_equal(spectrum.spectral_data, [[0.5]])
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [(0,), (5, 0.0), (5, -50, [1] * 3)],
+    )
+    def test_invalid_arguments(self, arguments):
+        with pytest.raises((AssertionError, ValueError)):
+            dsp.transfer_functions.window_frequency_dependent(self._ir(400), *arguments)

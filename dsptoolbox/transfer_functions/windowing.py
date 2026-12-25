@@ -2,11 +2,12 @@
 Windowing and trimming of impulse responses
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from warnings import warn
 
 import numpy as np
-from numpy.typing import NDArray
-from scipy.fft import next_fast_len
+from numpy.typing import ArrayLike, NDArray
+from scipy.fft import next_fast_len, rfft
 from scipy.signal import get_window, hilbert
 from scipy.signal import get_window as get_window_scipy
 
@@ -18,7 +19,6 @@ from ..helpers.windows import calculate_tukey_like_window as _calculate_window
 from ..standard import latency
 from ..standard.enums import Window, WindowType
 from ..tools import time_smoothing
-from ._backend import _fdw_backend
 from .phase import min_phase_ir
 
 
@@ -556,96 +556,149 @@ def window_centered_ir(
 
 def window_frequency_dependent(
     ir: ImpulseResponse,
-    cycles: int,
+    cycles: float,
     end_window_value_db: float = -50.0,
+    center_samples: ArrayLike | None = None,
 ) -> Spectrum:
     """A spectrum with frequency-dependent windowing defined by cycles is
-    returned. To this end, a variable gaussian window is applied.
+    returned. To this end, a gaussian window with another length for each
+    frequency is applied.
 
-    A width of 5 cycles means that there are 5 periods of each frequency
-    before the window values hit `end_window_value_db`.
+    A width of 5 cycles means that there are 5 periods of each frequency on
+    each side of the center before the window has the value
+    `end_window_value_db`.
 
-    The output spectrum can be converted to a time series with a IRFFT. Its
+    The output spectrum can be converted to a time series with an IRFFT. Its
     frequency vector has linear resolution.
 
     Parameters
     ----------
     ir : `ImpulseResponse`
         Impulse response from which to extract the spectrum.
-    cycles : int
-        Number of cycles to include for each frequency bin. It defines
-        the window lengths.
+    cycles : float
+        Number of cycles on each side of the center for each frequency bin. It
+        defines the window lengths.
     end_window_value_db : float, optional
         This is the value that the gaussian window should have at its given
-        width in dB. It must be below 0 dB. Default: -50.
+        width in dB. It must be below 0 dB. The window is not cut off there.
+        Default: -50.
+    center_samples : int, ArrayLike, optional
+        Sample at which the window is centered, for all channels or for each
+        one, e.g., the one of the time 0. It can lie outside the impulse
+        response. Pass `None` to use the peak of each channel. Default: `None`.
 
     Returns
     -------
     Spectrum
-        Complex spectrum.
+        Complex spectrum with the frequencies of the FFT of the whole IR. It
+        refers to the first sample of the IR, just as its FFT does.
 
     Notes
     -----
     - It is recommended that the impulse response has been already left- and
-      right-windowed using, for instance, a tukey window. However, its length
-      should be somewhat larger than the longest window (this depends on the
-      number of cycles and lowest frequency).
-    - The length of the IR should be as short as possible for a fast
-      computation. This implementation will use numba, if available, for
-      parallelizing the computation.
-    - The implemented method is a straight-forward windowing in the time domain
-      for each respective frequency bin. Warping the IR is another valid
-      approach, but its frequency resolution will not be linear.
+      right-windowed using, for instance, a tukey window.
+    - Every frequency has its own window. The spectra are computed with an FFT
+      for each of a few window lengths (5 per octave), and interpolated for
+      each frequency over the logarithm of the length. The error is below
+      0.001 dB, except for notches.
+    - At 0 Hz, the window is infinitely long.
+    - A sample at a distance t from the center becomes a pulse whose width is
+      proportional to t, since only the low frequencies are left. For the
+      conversion to a time series, the IR should be padded with zeros on both
+      sides beforehand, so that the outermost pulses do not wrap around. Their
+      standard deviation is `t * s / (2 * pi * cycles)`, where s is the width
+      of the window in standard deviations (3.4 for -50 dB).
+    - Warping the IR is another valid approach, but its frequency resolution
+      is not linear.
 
     """
     assert type(ir) is ImpulseResponse, "This is only valid for an impulse response"
     assert end_window_value_db < 0.0, "Window ends must be less than 0 dB"
+    assert cycles > 0.0, "The number of cycles must be positive"
 
-    end_window_value = from_db(end_window_value_db, True)
-    fs = ir.sampling_rate_hz
+    td = ir.time_data
+    length = ir.length_samples
+    if center_samples is None:
+        center_samples = np.argmax(np.abs(td), axis=0)
+    centers = np.broadcast_to(center_samples, ir.number_of_channels).astype(int)
 
-    # Avoid 0. frequency
-    f = np.fft.rfftfreq(ir.length_samples, 1 / fs)[1:]
-    cycles_per_freq_samples = np.round(fs / f * cycles).astype(int)
-    spec: NDArray[np.complex128] = np.zeros(
-        (len(f), ir.number_of_channels), dtype=np.complex128, order="C"
+    frequencies = np.arange(length // 2 + 1) / length  # in cycles per sample
+    spectrum: NDArray[np.complex128] = np.zeros(
+        (len(frequencies), ir.number_of_channels), dtype=np.complex128
     )
+    spectrum[0] = np.sum(td, axis=0)
+    if length > 1:
+        _add_frequency_dependent_windows(
+            td,
+            centers,
+            # Standard deviation at each frequency is this number of cycles
+            cycles / (2 * np.log(1 / from_db(end_window_value_db, True))) ** 0.5,
+            frequencies,
+            spectrum,
+        )
+    return Spectrum(frequencies * ir.sampling_rate_hz, spectrum)
 
-    # Alpha such that window is exactly end_window_value after the number of
-    # required samples for each frequency
-    half = (ir.length_samples - 1) / 2
-    alpha_factor = np.log(1 / (end_window_value) ** 2) ** 0.5 * half
 
-    # Construct window vectors
-    ind_max = np.argmax(np.abs(ir.time_data), axis=0)
-    n = np.zeros_like(ir.time_data)
-    for ch in range(ir.number_of_channels):
-        n[:, ch] = np.arange(-ind_max[ch], ir.length_samples - ind_max[ch])
+def _add_frequency_dependent_windows(
+    time_data: NDArray[np.float64],
+    centers: NDArray[np.int_],
+    deviation_cycles: float,
+    frequencies: NDArray[np.float64],
+    spectrum: NDArray[np.complex128],
+    lengths_per_octave: int = 5,
+    points: int = 6,
+) -> None:
+    """Fill the spectrum above 0 Hz with those of gaussian windows whose
+    standard deviation is a number of periods. The window lengths of a few
+    frequencies per octave are used, with Lagrange interpolation between the
+    nearest ones (points).
 
-    # Precompute some window factors
-    n = (-0.5 * (n / half) ** 2.0).astype(np.complex128)
-    alpha = ((alpha_factor / cycles_per_freq_samples) ** 2.0).astype(
-        np.complex128, order="C"
-    )
+    """
+    length = len(time_data)
+    not_zero = np.flatnonzero(np.any(time_data != 0.0, axis=1))
+    if len(not_zero) == 0:
+        return
+    start, stop = int(not_zero[0]), int(not_zero[-1]) + 1
 
-    freqs_normalized = (f * (ir.length_samples / fs)).astype(np.complex128, order="C")
-    dft_factor = np.repeat(
-        -2j
-        * np.pi
-        * np.linspace(0.0, 1.0, ir.length_samples, endpoint=False)[..., None],
-        repeats=ir.number_of_channels,
-        axis=1,
-    ).astype(np.complex128, order="C")
+    # Position of each frequency on the axis of the window lengths
+    position = np.log2(frequencies[1:] / frequencies[1]) * lengths_per_octave
+    first = np.maximum(np.floor(position).astype(int) - (points // 2 - 1), 0)
+    position -= first
 
-    spec = _fdw_backend(
-        ir.time_data.astype(np.complex128, order="C"),
-        freqs_normalized,
-        dft_factor,
-        spec,
-        alpha,
-        n,
-    )
-    return Spectrum(np.hstack([0.0, f]), np.pad(spec, ((1, 0), (0, 0))))
+    def spectrum_of_window(ind: int) -> tuple[slice, NDArray[np.complex128]]:
+        # Only these frequencies use this window
+        low = int(np.searchsorted(first, ind - points + 1))
+        high = int(np.searchsorted(first, ind, side="right"))
+        bins = slice(1 + low, 1 + high)
+        if low == high:
+            return bins, spectrum[bins]
+        deviation = deviation_cycles / (
+            frequencies[1] * 2 ** (ind / lengths_per_octave)
+        )
+        windowed = np.zeros_like(time_data)
+        for ch, center in enumerate(centers):
+            # Beyond 8 standard deviations, it is below the numerical precision
+            section = slice(
+                int(np.clip(center - 8 * deviation, start, stop)),
+                int(np.clip(center + 8 * deviation + 1, start, stop)),
+            )
+            n = np.arange(section.start, section.stop) - center
+            windowed[section, ch] = time_data[section, ch] * np.exp(
+                -0.5 * (n / deviation) ** 2
+            )
+        point = ind - first[low:high]
+        weight = np.ones(high - low)
+        for other in range(points):
+            is_other = point != other
+            weight[is_other] *= (position[low:high][is_other] - other) / (
+                point[is_other] - other
+            )
+        return bins, rfft(windowed, axis=0)[bins] * weight[:, None]
+
+    # The FFTs release the GIL. Threads do not pay off for short IRs
+    with ThreadPoolExecutor(4 if length > 2**14 else 1) as executor:
+        for bins, part in executor.map(spectrum_of_window, range(first[-1] + points)):
+            spectrum[bins] += part
 
 
 def find_ir_latency(
