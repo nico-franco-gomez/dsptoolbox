@@ -213,12 +213,15 @@ def _trim_ir(
     # windows. When the energy of a window is larger than the previous one,
     # the end of the IR has been surpassed. Do this for different window sizes
     # and check the different correlation coefficients of energy decay with
-    # time for the selected ending points. If one is below -0.95, then take it
+    # time for the selected ending points. Ends far above the noise floor are
+    # dips of the envelope (e.g., of beating modes) and are left out: the short
+    # decay before them often is the straightest one. If one is below -0.95, then take it
     # as the final one. If not, then look for all the ones below -0.9 and
     # average them. If None, then take the ones below -0.7 and average them
     # with the highest weight. If all are above -0.7, method failed -> no
     # trimming
 
+    # 10 ms are too short to look past such dips: they are only used for short IRs
     window_lengths = (np.array([10, 30, 50, 70, 90]) * 1e-3 * fs_hz + 0.5).astype(int)
     # A decay can only be checked with at least two windows after the impulse
     window_lengths = window_lengths[len(envelope) >= 2 * window_lengths]
@@ -229,6 +232,9 @@ def _trim_ir(
             stacklevel=2,
         )
         return start_index, len(time_data), impulse_index
+    shortest_window = window_lengths[0]
+    if len(window_lengths) > 1:
+        window_lengths = window_lengths[1:]
     end = np.zeros(len(window_lengths))
     x = np.arange(len(envelope))
     corr_coeff = np.zeros(len(window_lengths))
@@ -259,6 +265,16 @@ def _trim_ir(
         )
         end[ind] = end_with_current_window
 
+    # Level at the end of the recording: the noise floor, or the decay itself if it
+    # is not over there
+    level_at_end_db = np.mean(envelope[-max(len(envelope) // 10, 1) :])
+    max_distance_to_noise_db = 20.0
+    level_db = envelope[np.minimum(end.astype(int), len(envelope) - 1)]
+    is_end = level_db < level_at_end_db + max_distance_to_noise_db
+    if not np.any(is_end):
+        is_end = end == np.max(end)
+    end, corr_coeff = end[is_end], corr_coeff[is_end]
+
     select = np.argmin(corr_coeff)
     if corr_coeff[select] <= -0.95:
         end_point = int(end[select])
@@ -280,7 +296,7 @@ def _trim_ir(
     # window) and must be finite (digital silence has no floor in dB)
     tail = time_data[stop:]
     noise_floor_db = (
-        float(to_db(np.var(tail), False)) if len(tail) >= window_lengths[0] else np.nan
+        float(to_db(np.var(tail), False)) if len(tail) >= shortest_window else np.nan
     )
     if safety_distance_to_noise_floor_db != 0.0 and np.isfinite(noise_floor_db):
         end_point = __find_index_above_noise_floor(

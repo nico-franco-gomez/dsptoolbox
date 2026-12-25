@@ -8,6 +8,16 @@ The format is based on `Keep a
 Changelog <http://keepachangelog.com/en/1.0.0/>`__ and this project
 adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 
+Unreleased
+----------
+Bugfix
+~~~~~~
+- `transfer_functions.trim_ir`, and with it `room_acoustics.reverb_time` and
+  `descriptors` with automatic trimming: narrow bands with beating modes could end at
+  the first dip of the envelope, far above the noise floor. The center time was up to
+  80 % too short, and C80 infinite. An end now has to be within 20 dB of the level at
+  the end of the recording, and windows of 10 ms are only used for short IRs
+
 `0.12.0 <https://pypi.org/project/dsptoolbox/0.12.0>`_ -
 ---------------------
 Added
