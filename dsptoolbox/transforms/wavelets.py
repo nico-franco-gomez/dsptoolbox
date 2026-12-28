@@ -407,46 +407,36 @@ def _get_length_longest_wavelet(
 
 
 def _get_kernels_vqt(
-    q: float,
-    highest_f: float,
-    bins_per_octave: int,
-    sampling_rate_hz: int,
+    freqs: NDArray[np.float64],
+    bandwidths: NDArray[np.float64],
+    sampling_rate_hz: float,
     window_type: str | tuple,
-    gamma: float,
 ) -> list[NDArray[np.complex128]]:
-    """Compute the complex kernels for the VQT from the highest frequency
-    and the sampling rate.
+    """Compute the complex kernels for the VQT.
 
     Parameters
     ----------
-    q : float
-        Q factor.
-    highest_f : float
-        Highest frequency for which to compute the kernel.
-    bins_per_octave : int
-        Number of bins contained in each octave.
-    sampling_rate_hz : int
+    freqs : NDArray[np.float64]
+        Center frequencies in Hz.
+    bandwidths : NDArray[np.float64]
+        Bandwidth of each kernel in Hz: the inverse of its duration.
+    sampling_rate_hz : float
         Sampling rate in Hz.
     window_type : str or tuple
         Window specification to pass to `scipy.signal.get_window()`.
-    gamma : float
-        Factor for variable Q.
 
     Returns
     -------
     kernels : list
-        List containing the complex kernels arranged from high frequency to
-        lower frequency.
+        List containing the complex kernels in the order of `freqs`.
 
     """
-    freqs = highest_f * 2 ** (-1 / bins_per_octave * np.arange(bins_per_octave))
-    factor = 2 ** (1 / bins_per_octave) - 1
-    lengths = np.round(q * sampling_rate_hz / ((freqs * factor) + gamma)).astype(int)
+    lengths = np.maximum(np.round(sampling_rate_hz / bandwidths), 1).astype(int)
 
     kernels = []
 
-    for ind in range(len(lengths)):
-        w = get_window(window_type, lengths[ind], fftbins=False)
+    for freq, length in zip(freqs, lengths, strict=True):
+        w = get_window(window_type, length, fftbins=False)
         # Normalize window
         w /= w.sum()
         # Generate kernel centered in window
@@ -454,11 +444,11 @@ def _get_kernels_vqt(
             w
             * np.exp(
                 1j
-                * freqs[ind]
+                * freq
                 * 2
                 * np.pi
                 / sampling_rate_hz
-                * np.arange(-lengths[ind] // 2, lengths[ind] // 2)
+                * np.arange(-length // 2, length // 2)
             )
         )
 
@@ -571,11 +561,13 @@ def vqt(
         resolution. Default: 1.
     gamma : float, optional
         This is the factor for the bandwidth adaptation (in Hz). This extends
-        the bandwidth of each kernel. Set to 0 for obtaining the Constant-Q
-        Transform. Default: 50.
+        the bandwidth of each kernel by the same amount at all frequencies, so
+        that the time resolution improves at low frequencies. Set to 0 for
+        obtaining the Constant-Q Transform. Default: 50.
     octaves : list with length 2, optional
         Range of musical octaves for which to compute the cqt coefficients.
-        [1, 4] computes all corresponding frequencies from C1 up until B4.
+        [1, 4] computes all corresponding frequencies from C1 up until the last
+        bin below C5 (B4 with 12 bins per octave).
         Exact frequencies are adapted from the a4-tuning parameter.
         Default: [1, 5].
     bins_per_octave : int, optional
@@ -594,6 +586,12 @@ def vqt(
     vqt : NDArray[np.complex128]
         VQT coefficients with shape (frequency, time samples, channel).
 
+    Notes
+    -----
+    - The kernel at the frequency `f` has the duration
+      `q / (f * (2**(1/bins_per_octave) - 1) + gamma)` in seconds and a sum of
+      magnitudes of 1: a sinusoid with amplitude 1 gives 0.5 at its frequency.
+
     References
     ----------
     - Schörkhuber and Klapuri: CONSTANT-Q TRANSFORM TOOLBOX FOR MUSIC
@@ -608,55 +606,40 @@ def vqt(
 
     td = signal.time_data[:, channel]
 
-    # Highest frequency corresponds to the B of the last octave
-    highest_f = a4_tuning * 2 ** (octaves[1] - 4 + 2 / 12)
-
-    # Find necessary sampling rate, i.e., one with nyquist just above
-    # highest frequency. This delivers the necessary decimation factor.
-    decimation = max(1, int((signal.sampling_rate_hz // 2) / (highest_f * 1.1)))
-    mid_fs = signal.sampling_rate_hz // decimation
-    td = resample_poly(td, up=1, down=decimation, axis=0)
-
-    # Gamma adaptation
-    gamma = gamma / signal.sampling_rate_hz * mid_fs
-
-    kernels = _get_kernels_vqt(q, highest_f, bins_per_octave, mid_fs, window, gamma)
-
+    # From C of the first octave until below C after the last one
     octs = octaves[1] - octaves[0] + 1
+    n_bins = octs * bins_per_octave
+    f = a4_tuning * 2 ** (octaves[0] - 4 - 9 / 12 + np.arange(n_bins) / bins_per_octave)
+    bandwidths = (f * (2 ** (1 / bins_per_octave) - 1) + gamma) / q
+
     cqt = np.zeros(
-        (octs * len(kernels), signal.time_data.shape[0], td.shape[1]),
-        dtype=np.complex128,
+        (n_bins, signal.time_data.shape[0], td.shape[1]), dtype=np.complex128
     )
 
-    for oc in np.arange(octs):
-        # Accumulator for octave
-        acc = np.zeros((len(kernels), td.shape[0], td.shape[1]), dtype=np.complex128)
+    decimation = 1
+    for oc in reversed(range(octs)):
+        bins = slice(oc * bins_per_octave, (oc + 1) * bins_per_octave)
+        # The sampling rate can be reduced as long as the kernels, whose main
+        # lobe is up to 4 bandwidths wide to each side, are below nyquist and
+        # have at least 32 samples
+        needed_fs = max(
+            2.2 * np.max(f[bins] + 4 * bandwidths[bins]),
+            32 * np.max(bandwidths[bins]),
+        )
+        while signal.sampling_rate_hz / (2 * decimation) >= needed_fs:
+            td = resample_poly(td, up=1, down=2, axis=0)
+            decimation *= 2
 
+        kernels = _get_kernels_vqt(
+            f[bins], bandwidths[bins], signal.sampling_rate_hz / decimation, window
+        )
+        acc = np.zeros((len(kernels), td.shape[0], td.shape[1]), dtype=np.complex128)
         for ind, k in enumerate(kernels):
             acc[ind, ...] = oaconvolve(td, k[..., None], mode="same", axes=0)
 
         # Resample back to original sampling rate and save
-        if oc != 0:
-            acc = resample_poly(acc, up=2**oc, down=1, axis=1)
-
         if decimation != 1:
             acc = resample_poly(acc, up=decimation, down=1, axis=1)
+        cqt[bins] = acc[:, : cqt.shape[1]]
 
-        length_diff = acc.shape[1] - cqt.shape[1]
-        if length_diff > 0:
-            acc = acc[:, : cqt.shape[1], :]
-        elif length_diff < 0:
-            acc = np.pad(acc, ((0, 0), (0, -length_diff), (0, 0)))
-        cqt[oc * len(kernels) : (oc + 1) * len(kernels), ...] = acc
-        # Decimate for further computation
-        td = resample_poly(td, up=1, down=2, axis=0)
-
-    # Invert frequency axis
-    cqt = np.flip(cqt, axis=0)
-    n_bins = octs * bins_per_octave
-    f = a4_tuning * 2 ** (
-        np.linspace(
-            octaves[0] - 4 - 9 / 12, octaves[1] - 4 + 2 / 12, n_bins, endpoint=False
-        )
-    )
     return f, cqt
