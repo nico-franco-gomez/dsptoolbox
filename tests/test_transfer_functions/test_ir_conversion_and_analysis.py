@@ -275,6 +275,23 @@ def test_trim_ir_of_beating_modes(beat_hz, noise_db):
     assert lost < 1e-3
 
 
+def test_trim_ir_of_short_decays_in_noise():
+    """An impulse whose decay is soon below the noise ends there, and not at some
+    later fluctuation of the noise. Single cases can still end late."""
+    fs = 48_000
+    t = np.arange(int(0.6 * fs)) / fs
+    ends = []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        td = 0.02 * rng.normal(size=len(t)) * 10 ** (-3 * t / 0.3)
+        td[0] = 1.0
+        td = np.r_[np.zeros(1920), td]
+        td += rng.normal(0, 0.01, len(td))
+        ir = dsp.ImpulseResponse(None, td[:, None], fs)
+        ends.append(dsp.transfer_functions.trim_ir(ir)[2] - 1920)
+    assert np.median(ends) < 0.1 * fs
+
+
 def test_trimming_end_within_ir():
     """A recording that stops before its decay is over ends, at the latest,
     with its last sample. The reverberation time can then be computed."""

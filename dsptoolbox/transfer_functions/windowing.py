@@ -215,13 +215,13 @@ def _trim_ir(
     # and check the different correlation coefficients of energy decay with
     # time for the selected ending points. Ends far above the noise floor are
     # dips of the envelope (e.g., of beating modes) and are left out: the short
-    # decay before them often is the straightest one. If one is below -0.95, then take it
-    # as the final one. If not, then look for all the ones below -0.9 and
+    # decay before them often is the straightest one. The short windows are needed
+    # for responses that disappear in the noise soon after the impulse. If one is
+    # below -0.95, then take it as the final one. If not, then look for all the ones below -0.9 and
     # average them. If None, then take the ones below -0.7 and average them
     # with the highest weight. If all are above -0.7, method failed -> no
     # trimming
 
-    # 10 ms are too short to look past such dips: they are only used for short IRs
     window_lengths = (np.array([10, 30, 50, 70, 90]) * 1e-3 * fs_hz + 0.5).astype(int)
     # A decay can only be checked with at least two windows after the impulse
     window_lengths = window_lengths[len(envelope) >= 2 * window_lengths]
@@ -233,8 +233,6 @@ def _trim_ir(
         )
         return start_index, len(time_data), impulse_index
     shortest_window = window_lengths[0]
-    if len(window_lengths) > 1:
-        window_lengths = window_lengths[1:]
     end = np.zeros(len(window_lengths))
     x = np.arange(len(envelope))
     corr_coeff = np.zeros(len(window_lengths))
