@@ -8,6 +8,23 @@ The format is based on `Keep a
 Changelog <http://keepachangelog.com/en/1.0.0/>`__ and this project
 adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 
+`0.12.1 <https://pypi.org/project/dsptoolbox/0.12.1>`_ -
+---------------------
+Bugfix
+~~~~~~
+- `transforms.vqt`: `gamma` was halved with every octave towards low frequencies, and
+  reduced further for high sampling rates, so that the result was close to a
+  constant-Q transform. At 65 Hz, the bandwidth was 6.5 Hz instead of 81 Hz with the
+  default of 50 Hz and 12 bins per octave
+- `transforms.vqt`: the returned frequencies differed from those of the bins by up to
+  one bin. The bins now start exactly at C of the first octave for any
+  `bins_per_octave`; with 12 bins per octave, they are the same as before
+- `transfer_functions.trim_ir`, and with it `room_acoustics.reverb_time` and
+  `descriptors` with automatic trimming: narrow bands with beating modes could end at
+  the first dip of the envelope, far above the noise floor. The center time was up to
+  80 % too short, and C80 infinite. An end now has to be within 20 dB of the level at
+  the end of the recording, and windows of 10 ms are only used for short IRs
+
 `0.12.0 <https://pypi.org/project/dsptoolbox/0.12.0>`_ -
 ---------------------
 Added

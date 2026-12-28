@@ -253,6 +253,28 @@ def test_trim_ir_independent_of_level(gain):
     )
 
 
+@pytest.mark.parametrize("noise_db", [-60.0, -90.0])
+@pytest.mark.parametrize("beat_hz", [8.0, 11.0, 15.0])
+def test_trim_ir_of_beating_modes(beat_hz, noise_db):
+    """The first dip of two beating modes is not the end of the decay, though the
+    envelope falls in a straight line until there."""
+    fs = 48_000
+    t = np.arange(2 * fs) / fs
+    rng = np.random.default_rng(0)
+    decay = 10 ** (-3 * t / 0.8)
+    modes = np.sin(2 * np.pi * 100 * t) + 0.9 * np.sin(2 * np.pi * (100 + beat_hz) * t)
+    td = np.r_[np.zeros(480), decay * modes]
+    td += rng.normal(0, 10 ** (noise_db / 20), len(td))
+    _, start, stop = dsp.transfer_functions.trim_ir(
+        dsp.ImpulseResponse(None, td[:, None], fs)
+    )
+    # The level falls by 75 dB per second
+    assert stop - start > 0.75 * (-noise_db - 20) / 75 * fs
+    energy = (decay * modes) ** 2
+    lost = np.sum(energy[stop - 480 :]) / np.sum(energy)
+    assert lost < 1e-3
+
+
 def test_trimming_end_within_ir():
     """A recording that stops before its decay is over ends, at the latest,
     with its last sample. The reverberation time can then be computed."""

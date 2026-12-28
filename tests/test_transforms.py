@@ -430,6 +430,51 @@ class TestTransformsModule:
         bin_ratio = 2 ** (1 / bins_per_octave)
         assert (freq / bin_ratio) <= peak_freq <= (freq * bin_ratio)
 
+    @pytest.mark.parametrize("gamma", [0.0, 50.0])
+    @pytest.mark.parametrize("bins_per_octave", [12, 24])
+    @pytest.mark.parametrize("fs", [44_100, 96_000])
+    def test_vqt_frequencies_and_bandwidths(self, fs, bins_per_octave, gamma):
+        """The response of every bin to an impulse is its kernel: its center
+        frequency and its bandwidth, which `gamma` extends by the same amount
+        in all octaves.
+
+        """
+        td = np.zeros((fs, 1))
+        td[fs // 2] = 1.0
+        f, vq = dsp.transforms.vqt(
+            dsp.Signal(None, td, fs),
+            gamma=gamma,
+            octaves=(1, 7),
+            bins_per_octave=bins_per_octave,
+        )
+        np.testing.assert_allclose(f[0], 440 * 2 ** (-3 - 9 / 12))
+        np.testing.assert_allclose(f[1:] / f[:-1], 2 ** (1 / bins_per_octave))
+        assert vq.shape == (len(f), fs, 1)
+
+        bandwidth = f * (2 ** (1 / bins_per_octave) - 1) + gamma
+        for k in range(0, len(f), 5):
+            kernel = vq[k, :, 0]
+            magnitude = np.abs(kernel)
+            # Effective noise bandwidth of a Hann window: 1.5 / duration
+            enbw = fs * np.sum(magnitude**2) / np.sum(magnitude) ** 2
+            np.testing.assert_allclose(enbw, 1.5 * bandwidth[k], rtol=0.05)
+            # The level of the impulse is the inverse of half of the length
+            np.testing.assert_allclose(
+                np.max(magnitude), 2 * bandwidth[k] / fs, rtol=0.05
+            )
+            spectrum = np.abs(np.fft.fft(kernel, 4 * fs))
+            center = np.argmax(spectrum) / 4
+            assert abs(center - f[k]) < 0.05 * bandwidth[k] + 0.25
+
+    def test_vqt_level_of_a_tone(self):
+        fs = 48_000
+        td = np.sin(2 * np.pi * 440 * np.arange(fs) / fs)[:, None]
+        for gamma in (0.0, 50.0):
+            f, vq = dsp.transforms.vqt(dsp.Signal(None, td, fs), gamma=gamma)
+            magnitude = np.abs(vq[:, fs // 2, 0])
+            np.testing.assert_allclose(f[np.argmax(magnitude)], 440)
+            np.testing.assert_allclose(np.max(magnitude), 0.5, rtol=0.01)
+
     def test_hilbert(self):
         speech = self.speech.copy()
         speech.constrain_amplitude = False
