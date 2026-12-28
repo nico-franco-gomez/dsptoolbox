@@ -8,6 +8,16 @@ The format is based on `Keep a
 Changelog <http://keepachangelog.com/en/1.0.0/>`__ and this project
 adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 
+`0.12.2 <https://pypi.org/project/dsptoolbox/0.12.2>`_ -
+---------------------
+Bugfix
+~~~~~~
+- `transfer_functions.trim_ir`: since 0.12.1, the end of a response that disappears
+  in the noise soon after the impulse was found far too late, e.g., 320 ms instead of
+  40 ms after it for a noisy harmonic of a sweep measurement. Windows of 10 ms are
+  used for all lengths again. Ends far above the noise floor are still left out, so
+  the correction for beating modes remains
+
 `0.12.1 <https://pypi.org/project/dsptoolbox/0.12.1>`_ -
 ---------------------
 Bugfix
