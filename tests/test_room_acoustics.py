@@ -963,6 +963,32 @@ class TestModalAnalysis:
                 assert a.order == b.order
                 np.testing.assert_array_equal(a.stable, b.stable)
 
+    @staticmethod
+    def _tracks(*modes):
+        """Poles of 12 orders; `modes`: frequency in Hz and decay rate of every order."""
+        orders = []
+        for k in range(12):
+            s = [complex(-sigma[k], 2 * np.pi * f) for f, sigma in modes]
+            order = 8 + 4 * k
+            orders.append((order, np.array(s), np.zeros(len(s), dtype=bool)))
+        return [dsp.room_acoustics.OrderPoles(*x) for x in orders]
+
+    def test_drifting_decay_rate_is_one_mode(self):
+        steps = np.repeat([15.0, 18.5, 23.0], 4)  # stable within each part
+        far = np.full(12, 10.0)
+        found = self._tracks((60.0, far), (114.0, steps))
+        _, poles, stable_orders = dsp.room_acoustics.stabilize_poles(found)
+        np.testing.assert_allclose(poles.imag / (2 * np.pi), [60.0, 114.0])
+        np.testing.assert_allclose(-poles.real, [10.0, 18.5])
+        np.testing.assert_array_equal(stable_orders, [11, 9])
+
+    def test_modes_of_similar_frequency_stay_two(self):
+        a, b = np.full(12, 10.0), np.full(12, 16.0)
+        found = self._tracks((114.0, a), (114.5, b))
+        _, poles, _ = dsp.room_acoustics.stabilize_poles(found)
+        np.testing.assert_allclose(poles.imag / (2 * np.pi), [114.0, 114.5])
+        np.testing.assert_allclose(-poles.real, [10.0, 16.0])
+
     def test_single_ir_with_one_channel(self):
         irs, poles, _ = _modal_irs()
         result = dsp.room_acoustics.identify_modes(

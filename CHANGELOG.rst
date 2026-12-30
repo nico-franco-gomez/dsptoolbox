@@ -8,6 +8,16 @@ The format is based on `Keep a
 Changelog <http://keepachangelog.com/en/1.0.0/>`__ and this project
 adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 
+Unreleased
+----------
+Bugfix
+~~~~~~
+- `room_acoustics.identify_modes` and `stabilize_poles`: a single mode was found two or
+  three times, with nearly the same frequency, if its decay rate drifted over the model
+  orders by more than the tolerance. The residues of these copies were far too large.
+  Modes of similar frequency are still told apart if the model orders have a pole for
+  each of them
+
 `0.12.2 <https://pypi.org/project/dsptoolbox/0.12.2>`_ -
 ---------------------
 Bugfix

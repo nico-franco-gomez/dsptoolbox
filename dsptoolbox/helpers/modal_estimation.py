@@ -27,6 +27,8 @@ References
 
 """
 
+from collections.abc import Callable
+
 import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import eigvals
@@ -494,6 +496,70 @@ def _zpk_for_poles(
     return zeros, poles_z, float(b[0])
 
 
+def _join_drifting(
+    clusters: list[list[int]],
+    pole_of: Callable[[list[int]], complex],
+    orders_of: Callable[[list[int]], set[int]],
+    per_order: list[NDArray[np.complex128]],
+    frequency_tolerance: float,
+    damping_tolerance: float,
+) -> list[list[int]]:
+    """Join clusters that belong to a single mode. The decay rate of its pole
+    can drift over the model orders by more than the tolerance, which splits
+    it. Two modes of similar frequency are kept: most orders of the smaller
+    cluster have a pole for each of them.
+
+    Parameters
+    ----------
+    clusters : list[list[int]]
+        Indices of the members of each cluster.
+    pole_of : Callable[[list[int]], complex]
+        Pole of a cluster.
+    orders_of : Callable[[list[int]], set[int]]
+        Indices of the model orders of a cluster.
+    per_order : list[NDArray[np.complex128]]
+        All poles of each order, stable or not.
+    frequency_tolerance, damping_tolerance : float
+        Relative tolerances of the stabilization.
+
+    Returns
+    -------
+    list[list[int]]
+        Clusters, one for each mode.
+
+    """
+
+    def are_one(a: list[int], b: list[int]) -> bool:
+        pa, pb = pole_of(a), pole_of(b)
+        f_lo, f_hi = sorted((pa.imag, pb.imag))
+        if f_hi - f_lo > frequency_tolerance * f_lo:
+            return False
+        s_lo, s_hi = sorted((-pa.real, -pb.real))
+        f_margin = frequency_tolerance * f_lo
+        s_margin = 1.0 + 2.0 * damping_tolerance
+        smaller = min(orders_of(a), orders_of(b), key=len)
+        both = 0
+        for k in smaller:
+            f, sigma = per_order[k].imag, -per_order[k].real
+            near = (f >= f_lo - f_margin) & (f <= f_hi + f_margin)
+            near &= (sigma >= s_lo / s_margin) & (sigma <= s_hi * s_margin)
+            both += int(np.sum(near) > 1)
+        return 2 * both < len(smaller)
+
+    clusters = list(clusters)
+    while True:
+        pairs = [
+            (abs(pole_of(a) - pole_of(b)), i, j)
+            for i, a in enumerate(clusters)
+            for j, b in enumerate(clusters[:i])
+            if are_one(a, b)
+        ]
+        if not pairs:
+            return clusters
+        _, i, j = min(pairs)  # the closest ones first
+        clusters[j] = clusters[j] + clusters.pop(i)
+
+
 def _stabilize(
     per_order: list[NDArray[np.complex128]],
     frequency_tolerance: float,
@@ -506,6 +572,7 @@ def _stabilize(
     frequency and decay-rate tolerances. Stable poles are clustered by
     frequency and decay rate; every cluster that spans at least
     `min_stable_orders` orders yields one pole (median frequency and decay).
+    Clusters among which the decay rate of a single pole drifted are joined.
 
     Parameters
     ----------
@@ -572,12 +639,26 @@ def _stabilize(
                 float(np.median([stable_sigma[j] for j in members])),
             )
 
-    poles, counts = [], []
-    for members, (fc, sc) in zip(clusters, centres, strict=True):
-        n_orders = len({stable_order[j] for j in members})
-        if n_orders >= min_stable_orders:
-            poles.append(-sc + 1j * fc)
-            counts.append(n_orders)
+    def orders_of(members: list[int]) -> set[int]:
+        return {stable_order[j] for j in members}
+
+    def pole_of(members: list[int]) -> complex:
+        return complex(
+            -np.median([stable_sigma[j] for j in members]),
+            np.median([stable_f[j] for j in members]),
+        )
+
+    clusters = [c for c in clusters if len(orders_of(c)) >= min_stable_orders]
+    clusters = _join_drifting(
+        clusters,
+        pole_of,
+        orders_of,
+        per_order,
+        frequency_tolerance,
+        damping_tolerance,
+    )
+    poles = [pole_of(c) for c in clusters]
+    counts = [len(orders_of(c)) for c in clusters]
     order = np.argsort(np.imag(poles)) if poles else np.array([], dtype=int)
     return (
         stable_masks,
